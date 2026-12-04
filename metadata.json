@@ -1,0 +1,6 @@
+{
+  "name": "Davao Vista 3D",
+  "description": "Hyper-realistic 3D explorer and sequential fly-through itinerary planner for Davao City and Samal Island, Philippines.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
