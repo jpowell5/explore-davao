@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { sampleRenderedTerrainWorldY } from './davaoGeo';
 import { sampleRotundaRoadwayWorldY } from './timesBeachEsplanade';
+import {
+  CSM_MID_CASCADE_SHADOW_LAYER,
+  enableCsmCascadeLayers,
+} from './hardwareRenderingPipeline';
 import type { CityTextureAtlas } from './textures';
 
 /**
@@ -812,11 +816,12 @@ export function createSidcConnectorBridge(
 
   const stayCableMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
+      color: 0xf4f8fc,
       emissive: new THREE.Color(0xdbeafe),
-      emissiveIntensity: 0.24,
-      roughness: 0.34,
-      metalness: 0.14,
+      emissiveIntensity: 0.03,
+      roughness: 0.17,
+      metalness: 0.86,
+      envMapIntensity: 1.58,
     })
   );
 
@@ -892,9 +897,13 @@ export function createSidcConnectorBridge(
   const whiteParapetMesh = new THREE.Mesh(built.whiteParapetGeo, whiteParapetAndPylonMat);
   const roundaboutIslandMesh = new THREE.Mesh(built.roundaboutIslandGeo, islandLawnMat);
 
+  asphaltMesh.castShadow = !isSoftwareGl;
   asphaltMesh.receiveShadow = !isSoftwareGl;
   concreteBoxMesh.castShadow = !isSoftwareGl;
+  concreteBoxMesh.receiveShadow = !isSoftwareGl;
   whiteParapetMesh.castShadow = !isSoftwareGl;
+  whiteParapetMesh.receiveShadow = !isSoftwareGl;
+  roundaboutIslandMesh.receiveShadow = !isSoftwareGl;
   group.add(asphaltMesh, concreteBoxMesh, whiteParapetMesh, roundaboutIslandMesh);
 
   // Limao Roundabout Central Architectural Marker Plinth
@@ -903,11 +912,15 @@ export function createSidcConnectorBridge(
     track(new THREE.CylinderGeometry(0.46, 0.56, 0.24, 12)),
     whiteParapetAndPylonMat
   );
+  plinthBase.castShadow = !isSoftwareGl;
+  plinthBase.receiveShadow = !isSoftwareGl;
   const plinthObelisk = new THREE.Mesh(
     track(new THREE.BoxGeometry(0.28, 0.78, 0.18)),
     whiteParapetAndPylonMat
   );
   plinthObelisk.position.y = 0.48;
+  plinthObelisk.castShadow = !isSoftwareGl;
+  plinthObelisk.receiveShadow = !isSoftwareGl;
   const plinthCrown = new THREE.Mesh(
     track(new THREE.BoxGeometry(0.34, 0.1, 0.22)),
     crownGlowMat
@@ -930,6 +943,8 @@ export function createSidcConnectorBridge(
     );
     fenderOuter.scale.set(0.88, 1, 1.62); // Elongated along navigation channel flow
     fenderOuter.position.set(0, 0.05, 0);
+    fenderOuter.castShadow = !isSoftwareGl;
+    fenderOuter.receiveShadow = !isSoftwareGl;
     seaLevelGroup.add(fenderOuter);
 
     const pileCap = new THREE.Mesh(
@@ -938,6 +953,8 @@ export function createSidcConnectorBridge(
     );
     pileCap.scale.set(0.86, 1, 1.56);
     pileCap.position.set(0, 0.24, 0);
+    pileCap.castShadow = !isSoftwareGl;
+    pileCap.receiveShadow = !isSoftwareGl;
     seaLevelGroup.add(pileCap);
 
     // Subsea foundation caisson extending deep into Pakiputan Strait seabed (zero floating!)
@@ -957,6 +974,7 @@ export function createSidcConnectorBridge(
         whiteParapetAndPylonMat
       );
       navPost.position.set(isWest ? 1.65 : -1.65, 0.72, zSign * 3.1);
+      navPost.castShadow = !isSoftwareGl;
       const navLamp = new THREE.Mesh(
         track(new THREE.SphereGeometry(0.14, 8, 8)),
         navMat
@@ -970,6 +988,7 @@ export function createSidcConnectorBridge(
     for (const sideZ of [-1.06, 1.06]) {
       const lowerLeg = new THREE.Mesh(legUnitGeo, prestressedConcreteMat);
       lowerLeg.castShadow = !isSoftwareGl;
+      lowerLeg.receiveShadow = !isSoftwareGl;
       lowerLeg.userData.sideZ = sideZ;
       seaLevelGroup.add(lowerLeg);
       lowerLegs.push(lowerLeg);
@@ -984,6 +1003,7 @@ export function createSidcConnectorBridge(
       // Subtle architectural inward inclination characteristic of modern extradosed pylons
       shaft.rotation.x = sideZ > 0 ? 0.055 : -0.055;
       shaft.castShadow = !isSoftwareGl;
+      shaft.receiveShadow = !isSoftwareGl;
       deckRelativeGroup.add(shaft);
 
       // Chamfered architectural pylon saddle cap + warm LED crown band + CAAP red beacon
@@ -992,6 +1012,7 @@ export function createSidcConnectorBridge(
         crownGlowMat
       );
       cap.position.set(0, upperH - 0.04, sideZ * 0.87);
+      cap.castShadow = !isSoftwareGl;
       deckRelativeGroup.add(cap);
 
       const finial = new THREE.Mesh(
@@ -1000,6 +1021,8 @@ export function createSidcConnectorBridge(
       );
       finial.rotation.y = Math.PI * 0.25;
       finial.position.set(0, upperH + 0.24, sideZ * 0.87);
+      finial.castShadow = !isSoftwareGl;
+      finial.receiveShadow = !isSoftwareGl;
       deckRelativeGroup.add(finial);
 
       const beacon = new THREE.Mesh(
@@ -1010,23 +1033,32 @@ export function createSidcConnectorBridge(
       deckRelativeGroup.add(beacon);
     }
 
-    // Upper & mid architectural portal cross-beams spanning between the twin pylon shafts
+    // Upper & mid architectural portal cross-beams + illuminated central cross emblem between twin pylon shafts
     const lowerStrut = new THREE.Mesh(
       track(new THREE.BoxGeometry(0.76, 0.34, 2.38)),
       whiteParapetAndPylonMat
     );
     lowerStrut.position.set(0, 1.54, 0);
+    lowerStrut.castShadow = !isSoftwareGl;
+    lowerStrut.receiveShadow = !isSoftwareGl;
     const upperStrut = new THREE.Mesh(
       track(new THREE.BoxGeometry(0.72, 0.32, 2.18)),
       whiteParapetAndPylonMat
     );
     upperStrut.position.set(0, 2.34, 0);
+    upperStrut.castShadow = !isSoftwareGl;
+    upperStrut.receiveShadow = !isSoftwareGl;
     const strutLight = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.78, 0.1, 2.14)),
+      track(new THREE.BoxGeometry(0.78, 0.11, 2.14)),
       crownGlowMat
     );
     strutLight.position.set(0, 2.52, 0);
-    deckRelativeGroup.add(lowerStrut, upperStrut, strutLight);
+    const crossVertLight = new THREE.Mesh(
+      track(new THREE.BoxGeometry(0.8, 1.18, 0.14)),
+      crownGlowMat
+    );
+    crossVertLight.position.set(0, 2.14, 0);
+    deckRelativeGroup.add(lowerStrut, upperStrut, strutLight, crossVertLight);
 
     // 4. Harped Extradosed Stay-Cable Fans (9 pairs fore & aft on both stay planes!)
     // White HDPE stay sheaths anchor between +1.28u and +2.48u on pylon saddles
@@ -1057,6 +1089,7 @@ export function createSidcConnectorBridge(
           );
           cable.position.addVectors(pTop, pDeck).multiplyScalar(0.5);
           cable.quaternion.setFromUnitVectors(upAxis, cableDir);
+          cable.castShadow = !isSoftwareGl;
           deckRelativeGroup.add(cable);
         }
       }
@@ -1104,6 +1137,11 @@ export function createSidcConnectorBridge(
     MAX_PIERS
   );
   pierShaftsInst.castShadow = !isSoftwareGl;
+  pierShaftsInst.receiveShadow = !isSoftwareGl;
+  pierCapsInst.castShadow = !isSoftwareGl;
+  pierCapsInst.receiveShadow = !isSoftwareGl;
+  marineCapsInst.castShadow = !isSoftwareGl;
+  marineCapsInst.receiveShadow = !isSoftwareGl;
   group.add(pierShaftsInst, pierCapsInst, marineCapsInst);
 
   // Instanced Bridge Streetlamps (Median & Ramp LED Poles)
@@ -1118,6 +1156,8 @@ export function createSidcConnectorBridge(
   const lampPolesInst = new THREE.InstancedMesh(poleGeo, lampPoleMat, MAX_LAMPS);
   const lampArmsInst = new THREE.InstancedMesh(armGeo, lampPoleMat, MAX_LAMPS);
   const lampBulbsInst = new THREE.InstancedMesh(bulbGeo, lampBulbMat, MAX_LAMPS);
+  lampPolesInst.castShadow = !isSoftwareGl;
+  lampArmsInst.castShadow = !isSoftwareGl;
   group.add(lampPolesInst, lampArmsInst, lampBulbsInst);
 
   const dummy = new THREE.Object3D();
@@ -1238,6 +1278,14 @@ export function createSidcConnectorBridge(
 
   syncStructuralTransforms(built.layout, initialExaggeration);
 
+  if (!isSoftwareGl) {
+    enableCsmCascadeLayers(group, { mid: true, far: true });
+    lampPolesInst.layers.set(0);
+    lampPolesInst.layers.enable(CSM_MID_CASCADE_SHADOW_LAYER);
+    lampArmsInst.layers.set(0);
+    lampArmsInst.layers.enable(CSM_MID_CASCADE_SHADOW_LAYER);
+  }
+
   // Build continuous 2D traffic corridor polylines from J. P. Laurel & R. Castillo across SIDC to Samal Limao
   const buildTrafficCorridors = (
     layout: ReturnType<typeof computeSidcBridgeLayout>
@@ -1307,13 +1355,13 @@ export function createSidcConnectorBridge(
 
   const updateNightLighting = (nightStrength: number, elapsedSeconds: number) => {
     asphaltMat.emissiveIntensity = nightStrength * 1.55;
-    stayCableMat.emissiveIntensity = 0.24 + nightStrength * 1.35;
-    crownGlowMat.emissiveIntensity = 0.25 + nightStrength * 3.2;
-    lampBulbMat.emissiveIntensity = nightStrength * 4.4;
+    stayCableMat.emissiveIntensity = 0.03 + nightStrength * 1.45;
+    crownGlowMat.emissiveIntensity = 0.28 + nightStrength * 3.85;
+    lampBulbMat.emissiveIntensity = nightStrength * 4.8;
     const pulse = 0.55 + 0.45 * Math.sin(elapsedSeconds * 3.1);
-    aviationBeaconMat.emissiveIntensity = (0.4 + nightStrength * 3.8) * pulse;
-    navPortBeaconMat.emissiveIntensity = 0.5 + nightStrength * 2.6;
-    navStarboardBeaconMat.emissiveIntensity = 0.5 + nightStrength * 2.6;
+    aviationBeaconMat.emissiveIntensity = (0.48 + nightStrength * 4.35) * pulse;
+    navPortBeaconMat.emissiveIntensity = 0.55 + nightStrength * 3.2;
+    navStarboardBeaconMat.emissiveIntensity = 0.55 + nightStrength * 3.2;
   };
 
   const setVisible = (visible: boolean) => {

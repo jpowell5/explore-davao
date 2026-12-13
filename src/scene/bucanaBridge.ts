@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { sampleRenderedTerrainWorldY } from './davaoGeo';
 import { BUCANA_BRIDGE_SPAN } from './hydrologyAndCoast';
+import { enableCsmCascadeLayers } from './hardwareRenderingPipeline';
 
 /**
  * Three main extradosed pylons positioned symmetrically across the 323m-wide
@@ -251,9 +252,10 @@ export function createBucanaExtradosedBridge(
     new THREE.MeshStandardMaterial({
       color: 0xf2f6fb,
       emissive: new THREE.Color(0xdce8ff),
-      emissiveIntensity: 0.04,
-      roughness: 0.3,
-      metalness: 0.55,
+      emissiveIntensity: 0.02,
+      roughness: 0.18,
+      metalness: 0.85,
+      envMapIntensity: 1.56,
     })
   );
 
@@ -357,6 +359,7 @@ export function createBucanaExtradosedBridge(
   topGeo.setIndex(topIdx);
   topGeo.computeVertexNormals();
   const topMesh = new THREE.Mesh(topGeo, deckTopMat);
+  topMesh.castShadow = !isSoftwareGl;
   topMesh.receiveShadow = !isSoftwareGl;
   group.add(topMesh);
 
@@ -401,11 +404,15 @@ export function createBucanaExtradosedBridge(
     const caissonCenterY = caissonTopY - 1.55 * 0.5;
     const caissonBody = new THREE.Mesh(caissonGeo, caissonConcreteMat);
     caissonBody.position.set(sPylon, caissonCenterY, 0);
+    caissonBody.castShadow = !isSoftwareGl;
+    caissonBody.receiveShadow = !isSoftwareGl;
     group.add(caissonBody);
 
     for (const endZ of [-1.29, 1.29]) {
       const nose = new THREE.Mesh(caissonNoseGeo, caissonConcreteMat);
       nose.position.set(sPylon, caissonCenterY, endZ);
+      nose.castShadow = !isSoftwareGl;
+      nose.receiveShadow = !isSoftwareGl;
       group.add(nose);
     }
 
@@ -416,6 +423,7 @@ export function createBucanaExtradosedBridge(
       pierLeg.scale.set(1, pierH, 1);
       pierLeg.position.set(sPylon, caissonTopY + pierH * 0.5, pierZ);
       pierLeg.castShadow = !isSoftwareGl;
+      pierLeg.receiveShadow = !isSoftwareGl;
       group.add(pierLeg);
     }
 
@@ -426,10 +434,13 @@ export function createBucanaExtradosedBridge(
       const blade = new THREE.Mesh(pylonBladeGeo, pylonConcreteMat);
       blade.position.set(sPylon, bladeCenterY, bz);
       blade.castShadow = !isSoftwareGl;
+      blade.receiveShadow = !isSoftwareGl;
       group.add(blade);
 
       const cap = new THREE.Mesh(pylonCapGeo, whiteBoxGirderMat);
       cap.position.set(sPylon, yDeck + BUCANA_PYLON_HEIGHT_ABOVE_DECK_UNITS + 0.045, bz);
+      cap.castShadow = !isSoftwareGl;
+      cap.receiveShadow = !isSoftwareGl;
       group.add(cap);
 
       // Slender vertical violet architectural LED strip along the concrete blade (visible from both riverbanks)
@@ -459,6 +470,7 @@ export function createBucanaExtradosedBridge(
             bz
           );
           cable.rotation.z = Math.atan2(dx, -dy);
+          cable.castShadow = !isSoftwareGl;
           group.add(cable);
         }
       }
@@ -473,6 +485,8 @@ export function createBucanaExtradosedBridge(
     for (const pz of [-0.72, 0.72]) {
       const bankCol = new THREE.Mesh(subPierLegGeo, subPierConcreteMat);
       bankCol.position.set(sBank, 0.6, pz);
+      bankCol.castShadow = !isSoftwareGl;
+      bankCol.receiveShadow = !isSoftwareGl;
       group.add(bankCol);
       bankPierAnchors.push({ mesh: bankCol, s: sBank, worldX: wx, worldZ: wz });
     }
@@ -512,6 +526,9 @@ export function createBucanaExtradosedBridge(
   };
 
   updateExaggeration(initialExaggeration);
+  if (!isSoftwareGl) {
+    enableCsmCascadeLayers(group, { mid: true, far: true });
+  }
 
   const dayTrimColor = new THREE.Color(0xd8dee6);
   const nightDeckLedColor = new THREE.Color(0xf766d8);
@@ -524,10 +541,10 @@ export function createBucanaExtradosedBridge(
 
     whiteBoxGirderMat.emissiveIntensity = nightStrength * 1.35;
     pylonConcreteMat.emissiveIntensity = nightStrength * 0.22;
-    magentaDeckLedMat.emissiveIntensity = nightStrength * 3.5;
-    violetPylonLedMat.emissiveIntensity = nightStrength * 3.4;
-    stayCableMat.emissiveIntensity = nightStrength * 0.48;
-    spanLuminaireMat.emissiveIntensity = nightStrength * 3.8;
+    magentaDeckLedMat.emissiveIntensity = nightStrength * 3.85;
+    violetPylonLedMat.emissiveIntensity = nightStrength * 3.75;
+    stayCableMat.emissiveIntensity = 0.02 + nightStrength * 0.54;
+    spanLuminaireMat.emissiveIntensity = nightStrength * 4.25;
   };
 
   updateNightLighting(0);

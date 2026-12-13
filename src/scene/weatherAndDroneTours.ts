@@ -115,7 +115,7 @@ export function applyWeatherToLighting(
         hemiIntensity: Math.max(0.38, base.hemiIntensity * 0.62),
         ambientColor: lerpHexColor(base.ambientColor, '#384d63', 0.86),
         ambientIntensity: Math.max(0.16, base.ambientIntensity * 0.68),
-        envIntensity: Math.max(0.28, base.envIntensity * 0.52),
+        envIntensity: Math.max(0.46, base.envIntensity * 0.72),
         fogColor: stormFog,
         fogDensity: Math.max(0.00029, base.fogDensity * (2.15 + 0.42 * stormDayFactor)),
         exposure: Math.min(0.80, base.exposure * 0.75),
@@ -183,6 +183,8 @@ export interface WetRoadShaderUniforms {
   uWetLampStrength: { value: number };
   uWetSkyHorizon: { value: THREE.Color };
   uWetSkyZenith: { value: THREE.Color };
+  uWetSunDir: { value: THREE.Vector3 };
+  uWetSunColor: { value: THREE.Color };
   uEnvTime: { value: number };
 }
 
@@ -191,6 +193,8 @@ uniform float uWetRoadStrength;
 uniform float uWetLampStrength;
 uniform vec3 uWetSkyHorizon;
 uniform vec3 uWetSkyZenith;
+uniform vec3 uWetSunDir;
+uniform vec3 uWetSunColor;
 varying vec3 vWetWorldPos;
 
 float wetHash21(vec2 p) {
@@ -250,10 +254,16 @@ vec3 computeWetRoadSpecularReflections(vec3 worldPos, float puddle, float timeSe
   float fresnel = 0.04 + 0.90 * pow(1.0 - NdotV, 3.8);
   vec3 R = reflect(-V, Nw);
 
-  // 1. Overcast storm / misty sky reflection across wet lanes and glossy puddles
+  // 1. Live sky horizon/zenith & solar-azimuth streak reflection across wet lanes and glossy puddles
   vec3 skyMirror = mix(uWetSkyHorizon, uWetSkyZenith, smoothstep(0.0, 0.55, max(R.y, 0.0)));
-  float mirrorWeight = fresnel * (0.20 + 0.58 * puddle) * uWetRoadStrength;
-  vec3 refl = skyMirror * mirrorWeight * 0.42;
+  vec3 sunDirNorm = normalize(uWetSunDir + vec3(1e-5, 0.0, 0.0));
+  float sunAbove = smoothstep(-0.06, 0.14, sunDirNorm.y);
+  float sunAzimuthAlign = max(dot(normalize(vec2(R.x, R.z) + vec2(1e-5)), normalize(sunDirNorm.xz + vec2(1e-5))), 0.0);
+  float sunSpecLobe = pow(max(dot(R, sunDirNorm), 0.0), mix(28.0, 96.0, puddle)) +
+                      pow(sunAzimuthAlign, 24.0) * smoothstep(0.35, 0.02, abs(R.y - max(sunDirNorm.y, 0.02))) * 0.42;
+  float mirrorWeight = fresnel * (0.22 + 0.62 * puddle) * uWetRoadStrength;
+  vec3 refl = skyMirror * mirrorWeight * 0.44 +
+              uWetSunColor * sunSpecLobe * sunAbove * (0.28 + 0.72 * puddle) * fresnel * uWetRoadStrength * 0.85;
 
   // 2. Elongated warm sodium/LED streetlamp & traffic-signal specular streaks
   //    (Anisotropic pavement stretch along horizontal view direction V.xz!)
@@ -307,6 +317,8 @@ export function enhanceAsphaltMaterialWithWetReflections(
     shader.uniforms.uWetLampStrength = uniforms.uWetLampStrength;
     shader.uniforms.uWetSkyHorizon = uniforms.uWetSkyHorizon;
     shader.uniforms.uWetSkyZenith = uniforms.uWetSkyZenith;
+    shader.uniforms.uWetSunDir = uniforms.uWetSunDir;
+    shader.uniforms.uWetSunColor = uniforms.uWetSunColor;
     shader.uniforms.uEnvTime = uniforms.uEnvTime;
 
     shader.vertexShader = shader.vertexShader

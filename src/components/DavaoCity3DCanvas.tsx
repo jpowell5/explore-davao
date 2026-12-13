@@ -7,7 +7,6 @@ import React, {
 } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Compass, X } from 'lucide-react';
 import type {
   CameraState,
@@ -50,7 +49,10 @@ import {
   createCityTextureAtlas,
   type CityTextureAtlas,
 } from '../scene/textures';
-import { createSkyAndWaterSystem } from '../scene/skyAndWater';
+import {
+  createLiveSkyEnvironmentGenerator,
+  createSkyAndWaterSystem,
+} from '../scene/skyAndWater';
 import { createAtmosphericRealismSystem } from '../scene/atmosphericRealism';
 import { buildDavaoCityWorld, type DavaoCityWorld } from '../scene/cityBuilder';
 import { buildWorldMapLabelCatalog } from '../scene/davaoMapData';
@@ -65,6 +67,11 @@ import {
   sampleDroneTourPose,
   type WeatherEffectsSystem,
 } from '../scene/weatherAndDroneTours';
+import {
+  createHardwareShadowAndPostPipeline,
+  shouldUseHardwareRenderingPipeline,
+  type HardwareShadowAndPostPipeline,
+} from '../scene/hardwareRenderingPipeline';
 
 export interface DavaoCity3DHandle {
   flyToCamera: (target: CameraState, durationMillis?: number) => void;
@@ -347,6 +354,7 @@ export const DavaoCity3DCanvas = forwardRef<
       skyAndWater: ReturnType<typeof createSkyAndWaterSystem>;
       weatherFx: WeatherEffectsSystem;
       atmosphericFx: ReturnType<typeof createAtmosphericRealismSystem>;
+      hwPipeline: HardwareShadowAndPostPipeline | null;
       cityWorld: DavaoCityWorld | null;
       flight: FlightAnimation | null;
       droneTour: {
@@ -410,6 +418,7 @@ export const DavaoCity3DCanvas = forwardRef<
       if (appliedExaggerationRef.current === terrain.terrainExaggeration) return;
       appliedExaggerationRef.current = terrain.terrainExaggeration;
       eng.cityWorld.updateTerrainExaggeration(terrain.terrainExaggeration);
+      eng.hwPipeline?.registerMaterialsUnder(eng.cityWorld.root);
       eng.weatherFx.updateExaggeration(terrain.terrainExaggeration);
       eng.atmosphericFx.updateExaggeration(terrain.terrainExaggeration);
       labelCatalogRef.current = buildWorldMapLabelCatalog(
@@ -448,6 +457,7 @@ export const DavaoCity3DCanvas = forwardRef<
         lighting,
         terrain
       );
+      eng.hwPipeline?.registerMaterialsUnder(eng.cityWorld.root);
       eng.markerDirty();
     }, [
       stops,
@@ -470,7 +480,15 @@ export const DavaoCity3DCanvas = forwardRef<
           : terrain.detailClarity === 'crisp'
           ? 2.0
           : 1.5;
-      eng.renderer.setPixelRatio(Math.min(dpr, cap));
+      const nextDpr = Math.min(dpr, cap);
+      eng.renderer.setPixelRatio(nextDpr);
+      if (eng.hwPipeline && mountRef.current) {
+        eng.hwPipeline.setSize(
+          Math.max(1, mountRef.current.clientWidth),
+          Math.max(1, mountRef.current.clientHeight),
+          nextDpr
+        );
+      }
     }, [terrain.detailClarity]);
 
     // Mount Three.js WebGL engine once
@@ -500,11 +518,17 @@ export const DavaoCity3DCanvas = forwardRef<
         isSoftwareGl = true;
       }
 
+      const useHardwarePipeline = shouldUseHardwareRenderingPipeline(
+        isSoftwareGl,
+        window.location.search
+      );
+      const shadowSoftwareGuard = !useHardwarePipeline;
+
       const width = Math.max(1, container.clientWidth);
       const height = Math.max(1, container.clientHeight);
 
       const renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
+        antialias: !isSoftwareGl && !useHardwarePipeline,
         powerPreference: 'high-performance',
         preserveDrawingBuffer: isSoftwareGl,
       });
@@ -515,26 +539,29 @@ export const DavaoCity3DCanvas = forwardRef<
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.06;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.shadowMap.enabled = !isSoftwareGl;
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.enabled = useHardwarePipeline;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
       renderer.domElement.style.display = 'block';
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
       renderer.domElement.setAttribute('aria-label', '3D model of Davao City and Samal Island');
+      container.dataset.hwPipeline = useHardwarePipeline ? '1' : '0';
       container.appendChild(renderer.domElement);
 
       const scene = new THREE.Scene();
 
-      // Mandatory PMREM RoomEnvironment for crisp architectural glass & metal PBR reflections
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-      scene.environment = envRT.texture;
-      pmrem.dispose();
-
       const initLightCfg = computeCelestialLighting(propsRef.current.lighting.id);
-      const fog = new THREE.FogExp2(initLightCfg.fogColor, initLightCfg.fogDensity);
+      const initWeatherState = applyWeatherToLighting(
+        initLightCfg,
+        propsRef.current.weatherMode
+      );
+      const fog = new THREE.FogExp2(
+        initWeatherState.lighting.fogColor,
+        initWeatherState.lighting.fogDensity
+      );
       scene.fog = fog;
-      scene.background = new THREE.Color(initLightCfg.skyZenith);
+      scene.background = new THREE.Color(initWeatherState.lighting.skyZenith);
+      scene.environmentIntensity = initWeatherState.lighting.envIntensity;
 
       const camera = new THREE.PerspectiveCamera(
         propsRef.current.cameraProp.fov,
@@ -543,64 +570,59 @@ export const DavaoCity3DCanvas = forwardRef<
         48000
       );
 
-      // Lights synced 1:1 with true 3D celestial sun vector
+      // Software-WebGL fallback directional light (suppressed when hardware 3-cascade CSM is active)
       const sunLight = new THREE.DirectionalLight(
-        initLightCfg.sunColor,
-        initLightCfg.sunIntensity
+        initWeatherState.lighting.sunColor,
+        initWeatherState.lighting.sunIntensity
       );
       sunLight.position.set(
-        initLightCfg.sunDir[0] * 1200,
-        Math.max(40, initLightCfg.sunDir[1] * 1200),
-        initLightCfg.sunDir[2] * 1200
+        initWeatherState.lighting.sunDir[0] * 1200,
+        Math.max(40, initWeatherState.lighting.sunDir[1] * 1200),
+        initWeatherState.lighting.sunDir[2] * 1200
       );
       const activeInitSunDir: [number, number, number] =
-        initLightCfg.sunDir[1] < -0.02 ? initLightCfg.moonDir : initLightCfg.sunDir;
-      if (!isSoftwareGl) {
-        sunLight.castShadow = true;
-        sunLight.shadow.mapSize.width = 2048;
-        sunLight.shadow.mapSize.height = 2048;
-        sunLight.shadow.camera.near = 180;
-        sunLight.shadow.camera.far = 2400;
-        const d = 260;
-        sunLight.shadow.camera.left = -d;
-        sunLight.shadow.camera.right = d;
-        sunLight.shadow.camera.top = d;
-        sunLight.shadow.camera.bottom = -d;
-        sunLight.shadow.bias = -0.00035;
-        sunLight.shadow.normalBias = 0.038;
+        initWeatherState.lighting.sunDir[1] < -0.02
+          ? initWeatherState.lighting.moonDir
+          : initWeatherState.lighting.sunDir;
+      if (!useHardwarePipeline) {
+        scene.add(sunLight);
+        scene.add(sunLight.target);
       }
-      scene.add(sunLight);
-      scene.add(sunLight.target);
 
       const hemiLight = new THREE.HemisphereLight(
-        initLightCfg.hemiSkyColor,
-        initLightCfg.hemiGroundColor,
-        initLightCfg.hemiIntensity
+        initWeatherState.lighting.hemiSkyColor,
+        initWeatherState.lighting.hemiGroundColor,
+        initWeatherState.lighting.hemiIntensity
       );
       scene.add(hemiLight);
 
       const ambientLight = new THREE.AmbientLight(
-        initLightCfg.ambientColor,
-        initLightCfg.ambientIntensity
+        initWeatherState.lighting.ambientColor,
+        initWeatherState.lighting.ambientIntensity
       );
       scene.add(ambientLight);
 
-      // Mount GLSL sky dome + ocean water + shoreline/seawall surf ribbons + 3D tropical weather effects immediately
-      const skyAndWater = createSkyAndWaterSystem(initLightCfg);
+      // Mount GLSL sky dome + live procedural sky PMREM environment map + ocean water + surf + weather effects immediately
+      const skyAndWater = createSkyAndWaterSystem(initWeatherState.lighting);
+      skyAndWater.setRainRipple(initWeatherState.waterRainRipple);
+      skyAndWater.updateLighting(initWeatherState.lighting);
       scene.add(skyAndWater.skyMesh);
       scene.add(skyAndWater.waterMesh);
       scene.add(skyAndWater.surfMesh);
       skyAndWater.setReefsVisible(
         propsRef.current.terrain.worldLayers.reefsAndBoats
       );
-      const initWeatherState = applyWeatherToLighting(
-        initLightCfg,
-        propsRef.current.weatherMode
+      const liveSkyEnv = createLiveSkyEnvironmentGenerator(
+        renderer,
+        scene,
+        skyAndWater.skyMesh
       );
+      liveSkyEnv.update();
       const weatherFx = createWeatherEffectsSystem(
         isSoftwareGl,
         propsRef.current.terrain.terrainExaggeration
       );
+      weatherFx.group.userData.skipGTAO = true;
       weatherFx.updateWeatherState(
         initWeatherState,
         propsRef.current.terrain.terrainExaggeration
@@ -610,6 +632,7 @@ export const DavaoCity3DCanvas = forwardRef<
         initWeatherState.lighting,
         propsRef.current.terrain.terrainExaggeration
       );
+      atmosphericFx.group.userData.skipGTAO = true;
       atmosphericFx.updateAtmosphere(
         initWeatherState,
         propsRef.current.terrain.terrainExaggeration
@@ -645,6 +668,22 @@ export const DavaoCity3DCanvas = forwardRef<
       controls.target.copy(tmpTarget);
       camera.position.copy(tmpEye);
       controls.update();
+      camera.updateMatrixWorld();
+
+      // Hardware-GPU 3-cascade CSM + EffectComposer (GTAO -> selective HDR Bloom -> SMAA -> ACES Filmic OutputPass)
+      const hwPipeline: HardwareShadowAndPostPipeline | null =
+        useHardwarePipeline
+          ? createHardwareShadowAndPostPipeline({
+              renderer,
+              scene,
+              camera,
+              cssWidth: width,
+              cssHeight: height,
+              initialLighting: initWeatherState.lighting,
+              isSoftwareDiagnostic: isSoftwareGl,
+            })
+          : null;
+      hwPipeline?.registerMaterialsUnder(scene);
 
       // Track active WASD / Arrow / UI flight pad actions without re-mounting WebGL
       const heldKeyboardActions = new Set<FreeFlightAction>();
@@ -693,6 +732,7 @@ export const DavaoCity3DCanvas = forwardRef<
         skyAndWater,
         weatherFx,
         atmosphericFx,
+        hwPipeline,
         cityWorld: null as DavaoCityWorld | null,
         flight: null as FlightAnimation | null,
         droneTour: null as {
@@ -768,6 +808,7 @@ export const DavaoCity3DCanvas = forwardRef<
 
           skyAndWater.setRainRipple(weatherState.waterRainRipple);
           skyAndWater.updateLighting(cfg);
+          liveSkyEnv.update();
           weatherFx.updateWeatherState(
             weatherState,
             propsRef.current.terrain.terrainExaggeration
@@ -784,17 +825,21 @@ export const DavaoCity3DCanvas = forwardRef<
           activeInitSunDir[0] = activeDir[0];
           activeInitSunDir[1] = activeDir[1];
           activeInitSunDir[2] = activeDir[2];
-          const snapX = Math.round(controls.target.x / 16) * 16;
-          const snapZ = Math.round(controls.target.z / 16) * 16;
-          sunLight.target.position.set(snapX, 0, snapZ);
-          sunLight.target.updateMatrixWorld();
-          sunLight.position.set(
-            snapX + activeDir[0] * 1100,
-            Math.max(45, activeDir[1] * 1100),
-            snapZ + activeDir[2] * 1100
-          );
-          sunLight.color.set(cfg.sunColor);
-          sunLight.intensity = cfg.sunIntensity;
+          if (hwPipeline) {
+            hwPipeline.syncLighting(cfg, weatherState.rainIntensity);
+          } else {
+            const snapX = Math.round(controls.target.x / 16) * 16;
+            const snapZ = Math.round(controls.target.z / 16) * 16;
+            sunLight.target.position.set(snapX, 0, snapZ);
+            sunLight.target.updateMatrixWorld();
+            sunLight.position.set(
+              snapX + activeDir[0] * 1100,
+              Math.max(45, activeDir[1] * 1100),
+              snapZ + activeDir[2] * 1100
+            );
+            sunLight.color.set(cfg.sunColor);
+            sunLight.intensity = cfg.sunIntensity;
+          }
 
           hemiLight.color.set(cfg.hemiSkyColor);
           hemiLight.groundColor.set(cfg.hemiGroundColor);
@@ -1104,7 +1149,14 @@ export const DavaoCity3DCanvas = forwardRef<
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
-        renderer.render(scene, camera);
+        if (hwPipeline) {
+          hwPipeline.setSize(w, h, renderer.getPixelRatio());
+          if (!isSoftwareGl) {
+            hwPipeline.renderFrame(0.016);
+          }
+        } else if (!isSoftwareGl) {
+          renderer.render(scene, camera);
+        }
         forceLabelRefreshRef.current = true;
         markSoftwareDirty(1);
       };
@@ -1131,7 +1183,11 @@ export const DavaoCity3DCanvas = forwardRef<
           : renderer.capabilities.getMaxAnisotropy();
         atlas = createCityTextureAtlas(maxAniso);
         const exagNow = propsRef.current.terrain.terrainExaggeration;
-        const builtWorld = buildDavaoCityWorld(atlas, isSoftwareGl, exagNow);
+        const builtWorld = buildDavaoCityWorld(
+          atlas,
+          shadowSoftwareGuard,
+          exagNow
+        );
         appliedExaggerationRef.current = exagNow;
         engineState.cityWorld = builtWorld;
         scene.add(builtWorld.root);
@@ -1147,6 +1203,7 @@ export const DavaoCity3DCanvas = forwardRef<
           propsRef.current.lighting,
           propsRef.current.terrain
         );
+        hwPipeline?.registerMaterialsUnder(scene);
         engineState.applyLighting(propsRef.current.lighting.id);
         const elapsedSec = (performance.now() - startPerfTime) / 1000;
         builtWorld.updateDynamicElements(
@@ -1173,10 +1230,11 @@ export const DavaoCity3DCanvas = forwardRef<
       const markFrameComplete = (
         drawnSeq: number,
         drawnLighting: string,
-        drawnWeather: string
+        drawnWeather: string,
+        drewCityWorld: boolean
       ) => {
         renderedFrames += 1;
-        if (engineState.cityWorld) {
+        if (drewCityWorld) {
           cityRenderedFrames += 1;
           if (cityRenderedFrames >= 1) {
             container.dataset.ready = '1';
@@ -1204,15 +1262,22 @@ export const DavaoCity3DCanvas = forwardRef<
         next: () => void,
         drawnSeq: number,
         drawnLighting: string,
-        drawnWeather: string
+        drawnWeather: string,
+        drewCityWorld: boolean
       ) => {
         if (disposed) return;
         if (!isSoftwareGl) {
-          markFrameComplete(drawnSeq, drawnLighting, drawnWeather);
+          markFrameComplete(
+            drawnSeq,
+            drawnLighting,
+            drawnWeather,
+            drewCityWorld
+          );
           rafId = requestAnimationFrame(next);
           return;
         }
-        const pauseMs = softwareDirtyFrames > 0 ? 85 : 520;
+        const pauseMs =
+          softwareDirtyFrames > 0 ? 85 : hwPipeline ? 2400 : 520;
         const gl2 = glCtx as WebGL2RenderingContext;
         if (typeof gl2.fenceSync === 'function') {
           const sync = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -1227,13 +1292,23 @@ export const DavaoCity3DCanvas = forwardRef<
               timerId = window.setTimeout(poll, 12);
             } else {
               if (sync) gl2.deleteSync(sync);
-              markFrameComplete(drawnSeq, drawnLighting, drawnWeather);
+              markFrameComplete(
+                drawnSeq,
+                drawnLighting,
+                drawnWeather,
+                drewCityWorld
+              );
               timerId = window.setTimeout(next, pauseMs);
             }
           };
           timerId = window.setTimeout(poll, 12);
         } else {
-          markFrameComplete(drawnSeq, drawnLighting, drawnWeather);
+          markFrameComplete(
+            drawnSeq,
+            drawnLighting,
+            drawnWeather,
+            drewCityWorld
+          );
           timerId = window.setTimeout(next, pauseMs);
         }
       };
@@ -1539,8 +1614,8 @@ export const DavaoCity3DCanvas = forwardRef<
           camera.rotateZ(activeRollRad);
         }
 
-        // Keep hardware-GPU shadow frustum texel-snapped around the active camera target across all 75km
-        if (!isSoftwareGl) {
+        // Keep legacy fallback shadow frustum snapped only when CSM is not active
+        if (!isSoftwareGl && !hwPipeline) {
           const snapX = Math.round(controls.target.x / 16) * 16;
           const snapZ = Math.round(controls.target.z / 16) * 16;
           if (
@@ -1573,8 +1648,13 @@ export const DavaoCity3DCanvas = forwardRef<
           );
         }
 
+        const hadCityWorldOnDraw = Boolean(engineState.cityWorld);
         syncAdaptiveDepthPlanes();
-        renderer.render(scene, camera);
+        if (hwPipeline) {
+          hwPipeline.renderFrame(dt);
+        } else {
+          renderer.render(scene, camera);
+        }
 
         // 4. Project & collision-cull razor-sharp 3D Map Labels (Places, Resorts, Businesses, Streets, Districts + Pinned Card Tag)
         const labelVis = propsRef.current.terrain.labels;
@@ -1614,7 +1694,13 @@ export const DavaoCity3DCanvas = forwardRef<
           }
         }
 
-        afterDraw(stepFrame, drawnSeq, drawnLighting, drawnWeather);
+        afterDraw(
+          stepFrame,
+          drawnSeq,
+          drawnLighting,
+          drawnWeather,
+          hadCityWorldOnDraw
+        );
       };
 
       // Initial true SRTM geodetic elevation readout
@@ -1651,7 +1737,8 @@ export const DavaoCity3DCanvas = forwardRef<
         weatherFx.dispose();
         engineState.cityWorld?.dispose();
         atlas?.dispose();
-        envRT.dispose();
+        liveSkyEnv.dispose();
+        hwPipeline?.dispose();
         renderer.dispose();
         if (renderer.domElement.parentNode === container) {
           container.removeChild(renderer.domElement);

@@ -325,8 +325,14 @@ const SKY_FRAGMENT_SHADER = /* glsl */ `
     }
 
     if (dir.y < 0.0) {
-      vec3 belowCol = mix(uHorizonColor * 0.45, uZenithColor * 0.22, clamp(-dir.y * 5.0, 0.0, 1.0));
-      sky = mix(sky, belowCol, smoothstep(0.0, -0.08, dir.y));
+      float subT = clamp(-dir.y * 3.4, 0.0, 1.0);
+      float lowSunHorizonGlow = clamp(1.0 - abs(sunDir.y) * 1.6, 0.2, 1.0);
+      vec3 seaHorizonBounce =
+        uHorizonColor * 0.56 +
+        uSunsetGlowColor * (0.26 * lowSunHorizonGlow * max(0.25, forwardFactor));
+      vec3 nadirBounce = mix(uZenithColor * 0.26, uHorizonColor * 0.22, 0.5);
+      vec3 belowCol = mix(seaHorizonBounce, nadirBounce, subT);
+      sky = mix(sky, belowCol, smoothstep(0.0, -0.09, dir.y));
     }
 
     gl_FragColor = vec4(sky, 1.0);
@@ -671,8 +677,9 @@ const WATER_FRAGMENT_SHADER = /* glsl */ `
       vec3 H = normalize(sunDir + V);
       float NdotH = max(dot(N, H), 0.0);
       float glintNoise = mix(0.65, smoothstep(0.36, 0.84, surfNoiseB * 0.6 + surfNoiseA * 0.4), microFade);
-      float specTight = pow(NdotH, 190.0) * (1.15 + 1.35 * glintNoise) * microFade;
-      float specMid = pow(NdotH, 48.0) * 0.38 * (0.35 + 0.65 * medFade);
+      float sunsetHdrBoost = 1.0 + 0.95 * smoothstep(0.24, 0.04, sunDir.y) * smoothstep(-0.02, 0.03, sunDir.y);
+      float specTight = pow(NdotH, 190.0) * (1.15 + 1.35 * glintNoise) * sunsetHdrBoost * microFade;
+      float specMid = pow(NdotH, 48.0) * (0.38 + 0.16 * (sunsetHdrBoost - 1.0)) * (0.35 + 0.65 * medFade);
       float specBroad = pow(NdotH, 14.0) * 0.14 * (1.0 - crispReefEdge * 0.35);
       float sunAbove = smoothstep(-0.02, 0.06, sunDir.y) * mix(0.45, 1.0, waterCloudShadow);
       col += uSunColor * (specTight + specMid + specBroad) * sunAbove * (1.0 - totalFoam * 0.55);
@@ -732,6 +739,7 @@ export function createSkyAndWaterSystem(
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
   skyMesh.frustumCulled = false;
   skyMesh.renderOrder = -10;
+  skyMesh.userData.skipGTAO = true;
 
   const waterSize = 22000;
   const waterSegs = 112;
@@ -777,8 +785,10 @@ export function createSkyAndWaterSystem(
 
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.position.y = 0.0;
+  waterMesh.userData.skipGTAO = true;
 
   const coastalSurf = createCoastalSurfSystem(initialLighting);
+  coastalSurf.mesh.userData.skipGTAO = true;
 
   const setReefsVisible = (visible: boolean) => {
     waterMat.uniforms.uShowReefs.value = visible ? 1.0 : 0.0;
@@ -854,3 +864,84 @@ export function createSkyAndWaterSystem(
     dispose,
   };
 }
+
+export interface LiveSkyEnvironmentGenerator {
+  update: () => THREE.Texture;
+  dispose: () => void;
+}
+
+/**
+ * Live procedural PMREM environment map generator rendered directly from `skyAndWater.skyMesh`
+ * whenever time-of-day lighting or weather updates. Temporarily isolates `skyMesh` at the origin
+ * inside a dedicated capture scene (`near = 100, far = 45000` encompassing the `r = 36000` dome)
+ * so glass curtain-wall towers, resort pools, wet asphalt, and metallic bridge stay cables
+ * physically reflect the exact golden sunset, blue-hour twilight, starry night, or storm-cloud
+ * colors and solar/lunar azimuth without city geometry self-occlusion or render-target leaks.
+ */
+export function createLiveSkyEnvironmentGenerator(
+  renderer: THREE.WebGLRenderer,
+  targetScene: THREE.Scene,
+  skyMesh: THREE.Mesh,
+  pmremFactory?: (r: THREE.WebGLRenderer) => {
+    fromScene: (
+      s: THREE.Scene,
+      sigma?: number,
+      near?: number,
+      far?: number
+    ) => THREE.WebGLRenderTarget;
+    dispose: () => void;
+  }
+): LiveSkyEnvironmentGenerator {
+  const skyCaptureScene = new THREE.Scene();
+  const savedPos = new THREE.Vector3();
+  let currentEnvRT: THREE.WebGLRenderTarget | null = null;
+  let disposed = false;
+
+  const update = (): THREE.Texture => {
+    if (disposed && currentEnvRT) {
+      return currentEnvRT.texture;
+    }
+    const pmrem = pmremFactory
+      ? pmremFactory(renderer)
+      : new THREE.PMREMGenerator(renderer);
+
+    const prevParent = skyMesh.parent;
+    const prevVisible = skyMesh.visible;
+    savedPos.copy(skyMesh.position);
+
+    skyMesh.position.set(0, 0, 0);
+    skyMesh.visible = true;
+    skyCaptureScene.add(skyMesh);
+
+    const nextEnvRT = pmrem.fromScene(skyCaptureScene, 0, 100, 45000);
+    pmrem.dispose();
+
+    skyMesh.visible = prevVisible;
+    skyMesh.position.copy(savedPos);
+    if (prevParent) {
+      prevParent.add(skyMesh);
+    } else {
+      skyCaptureScene.remove(skyMesh);
+    }
+
+    const prevRT = currentEnvRT;
+    currentEnvRT = nextEnvRT;
+    targetScene.environment = nextEnvRT.texture;
+    prevRT?.dispose();
+
+    return nextEnvRT.texture;
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    if (targetScene.environment === currentEnvRT?.texture) {
+      targetScene.environment = null;
+    }
+    currentEnvRT?.dispose();
+    currentEnvRT = null;
+  };
+
+  return { update, dispose };
+}
+

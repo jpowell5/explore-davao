@@ -86,6 +86,11 @@ import {
   isBuildingClearedBySidcRightOfWay,
 } from './sidcBridge';
 import {
+  CSM_FAR_CASCADE_SHADOW_LAYER,
+  CSM_MID_CASCADE_SHADOW_LAYER,
+  enableCsmCascadeLayers,
+} from './hardwareRenderingPipeline';
+import {
   createMarineFleet,
   createSculptedMooredBangkaGeometry,
 } from './marineFleet';
@@ -957,6 +962,8 @@ export function buildDavaoCityWorld(
     uWetLampStrength: { value: 0.0 },
     uWetSkyHorizon: { value: new THREE.Color(0xe8d6be) },
     uWetSkyZenith: { value: new THREE.Color(0x14498f) },
+    uWetSunDir: { value: new THREE.Vector3(-0.78, 0.56, 0.28) },
+    uWetSunColor: { value: new THREE.Color(0xffe3b0) },
     uEnvTime: envShaderUniforms.uEnvTime,
   };
 
@@ -1148,12 +1155,12 @@ export function buildDavaoCityWorld(
   const terrainMat = track(
     new THREE.MeshStandardMaterial({
       map: atlas.terrainDetailMap,
-      bumpMap: atlas.urbanGridBumpMap,
-      bumpScale: 0.03,
+      normalMap: atlas.urbanGridNormalMap,
+      normalScale: new THREE.Vector2(0.32, 0.32),
       vertexColors: true,
       roughness: 0.93,
       metalness: 0.02,
-      envMapIntensity: 0.28,
+      envMapIntensity: 0.32,
       side: THREE.DoubleSide,
     })
   );
@@ -1162,11 +1169,13 @@ export function buildDavaoCityWorld(
   // 1) Smoothly blends neighborhood courtyard driveways/walkways/lawns (`uUrbanParcelMap` at 1:1 world scale)
   //    across all regional towns with ZERO hard boundary seam and ZERO coplanar road Z-fighting;
   // 2) Adds subtle rural plantation row texture, warm laterite soil pockets & dry-grass variation;
-  // 3) Preserves narrow elevation-gated beaches; and
-  // 4) Projects drifting cumulus cloud shadows & night courtyard porch-lantern glow!
+  // 3) Renders stratified Cebu/Samal/Talikud karst limestone bluffs with 1024px bedding & micro-roughness;
+  // 4) Preserves narrow elevation-gated beaches & projects drifting cumulus cloud shadows!
   terrainMat.onBeforeCompile = (shader) => {
     shader.uniforms.uUrbanParcelMap = { value: atlas.urbanGridMap };
     shader.uniforms.uUrbanEmissiveMap = { value: atlas.urbanGridEmissiveMap };
+    shader.uniforms.uKarstLimestoneMap = { value: atlas.karstLimestoneMap };
+    shader.uniforms.uKarstLimestoneRoughnessMap = { value: atlas.karstLimestoneRoughnessMap };
     shader.uniforms.uEnvTime = envShaderUniforms.uEnvTime;
     shader.uniforms.uCloudShadowStrength = envShaderUniforms.uCloudShadowStrength;
     shader.uniforms.uCloudShadowSunDir = envShaderUniforms.uSunDir;
@@ -1196,6 +1205,8 @@ vFlatness = clamp(normal.y, 0.0, 1.0);`
         `#include <common>
 uniform sampler2D uUrbanParcelMap;
 uniform sampler2D uUrbanEmissiveMap;
+uniform sampler2D uKarstLimestoneMap;
+uniform sampler2D uKarstLimestoneRoughnessMap;
 uniform float uShowUrbanParcels;
 uniform float uUrbanNightGlow;
 varying vec4 vTerrainMeta;
@@ -1276,15 +1287,26 @@ if (vTerrainPos.y >= 0.20 && shoreDist > 1.8 && geodElevM < 2050.0) {
   }
 }
 
-// A3. Northern Samal & Talikud Island Stratified Coralline Limestone Bluffs
-if (isSamalFrag > 0.5 && vTerrainPos.y > 0.02 && (vTerrainPos.z < -560.0 || vTerrainPos.z > 1200.0)) {
-  float steepKarst = 1.0 - smoothstep(0.76, 0.965, vFlatness);
-  float bluffEdge = (1.0 - smoothstep(0.6, 3.8, shoreDist)) * smoothstep(3.5, 11.0, geodElevM);
-  float karstMask = clamp(max(steepKarst, bluffEdge * 0.78), 0.0, 0.92);
+// A3. Stratified Coralline Karst Limestone Cliffs & Coastal Escarpments (Samal & Talikud Bluffs)
+float karstRoughnessMod = 1.0;
+if (isSamalFrag > 0.5 && vTerrainPos.y > 0.02) {
+  float northOrTalikudBoost = (vTerrainPos.z < -420.0 || vTerrainPos.z > 1080.0) ? 1.0 : 0.72;
+  float steepKarst = (1.0 - smoothstep(0.74, 0.955, vFlatness)) * northOrTalikudBoost;
+  float bluffEdge = (1.0 - smoothstep(0.5, 4.2, shoreDist)) * smoothstep(3.0, 10.5, geodElevM);
+  float karstMask = clamp(max(steepKarst, bluffEdge * 0.84), 0.0, 0.94);
   if (karstMask > 0.02) {
-    float strata = 0.5 + 0.5 * sin(geodElevM * 1.35 + cshNoise(vTerrainPos.xz * 0.12) * 2.2);
-    vec3 coralCream = mix(vec3(0.56, 0.53, 0.45), vec3(0.76, 0.72, 0.61), strata);
-    diffuseColor.rgb = mix(diffuseColor.rgb, coralCream, karstMask);
+    vec2 karstUV = vec2(
+      (vTerrainPos.x * 0.78 + vTerrainPos.z * 0.62) * 0.072,
+      geodElevM * 0.056 + cshNoise(vTerrainPos.xz * 0.08) * 0.14
+    );
+    vec3 karstTexSrgb = texture2D(uKarstLimestoneMap, karstUV).rgb;
+    vec3 karstLinear = pow(max(karstTexSrgb, vec3(0.001)), vec3(2.2));
+    float strata = 0.5 + 0.5 * sin(geodElevM * 1.42 + cshNoise(vTerrainPos.xz * 0.12) * 2.1);
+    vec3 coralCream = mix(vec3(0.48, 0.44, 0.36), vec3(0.76, 0.71, 0.59), strata);
+    vec3 stratifiedKarst = mix(coralCream, karstLinear * 1.18, 0.68 * detailMidFade + 0.25);
+    diffuseColor.rgb = mix(diffuseColor.rgb, stratifiedKarst, karstMask);
+    float karstMicroRough = texture2D(uKarstLimestoneRoughnessMap, karstUV).g;
+    karstRoughnessMod = mix(1.0, 0.78 + karstMicroRough * 0.30, karstMask * detailMidFade);
   }
 }
 
@@ -1330,6 +1352,11 @@ if (vTerrainPos.y < 0.008) {
 diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vTerrainPos);`
       )
       .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor = clamp(roughnessFactor * karstRoughnessMod, 0.20, 1.0);`
+      )
+      .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
 if (uUrbanNightGlow > 0.01 && vTerrainMeta.z > 0.04 && vTerrainPos.y > 0.21) {
@@ -1339,7 +1366,7 @@ if (uUrbanNightGlow > 0.01 && vTerrainMeta.z > 0.04 && vTerrainPos.y > 0.21) {
 }`
       );
   };
-  terrainMat.customProgramCacheKey = () => 'davao-seamless-parcel-cloud-terrain-v8';
+  terrainMat.customProgramCacheKey = () => 'davao-seamless-parcel-cloud-terrain-v9';
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = !isSoftwareGl;
@@ -1542,10 +1569,12 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vParkWorldPos);`
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: atlas.sidewalkMap,
-      bumpMap: atlas.sidewalkBumpMap,
-      bumpScale: 0.032,
-      roughness: 0.86,
+      normalMap: atlas.sidewalkNormalMap,
+      normalScale: new THREE.Vector2(0.78, 0.78),
+      roughnessMap: atlas.sidewalkRoughnessMap,
+      roughness: 0.92,
       metalness: 0.03,
+      envMapIntensity: 0.36,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
@@ -1688,8 +1717,16 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vParkWorldPos);`
   };
   populateSidewalkGroup(roadBuild.sidewalkGeos);
 
+  coastalDeckMesh.castShadow = !isSoftwareGl;
   coastalDeckMesh.receiveShadow = !isSoftwareGl;
+  coastalParapetMesh.castShadow = !isSoftwareGl;
+  coastalParapetMesh.receiveShadow = !isSoftwareGl;
   arterialMesh.receiveShadow = !isSoftwareGl;
+  if (!isSoftwareGl) {
+    coastalDeckMesh.layers.enable(CSM_MID_CASCADE_SHADOW_LAYER);
+    coastalDeckMesh.layers.enable(CSM_FAR_CASCADE_SHADOW_LAYER);
+    coastalParapetMesh.layers.enable(CSM_MID_CASCADE_SHADOW_LAYER);
+  }
   root.add(
     coastalDeckMesh,
     coastalParapetMesh,
@@ -1708,6 +1745,12 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vParkWorldPos);`
     coastalConcreteMat,
     Math.max(1, roadBuild.coastalPierPositions.length)
   );
+  coastalPiersInst.castShadow = !isSoftwareGl;
+  coastalPiersInst.receiveShadow = !isSoftwareGl;
+  if (!isSoftwareGl) {
+    coastalPiersInst.layers.enable(CSM_MID_CASCADE_SHADOW_LAYER);
+    coastalPiersInst.layers.enable(CSM_FAR_CASCADE_SHADOW_LAYER);
+  }
   const updateCoastalPiers = (
     pierList: Array<[number, number, number, number]>
   ) => {
@@ -1774,7 +1817,12 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vParkWorldPos);`
 
   // Exact OpenStreetMap Inland Davao River Bridges (Bolton, Gov. Generoso/Bankerohan, Maa–San Rafael, C.P. Garcia Diversion)
   const bridgeSteelMat = track(
-    new THREE.MeshStandardMaterial({ color: 0xecf1f6, roughness: 0.34, metalness: 0.58 })
+    new THREE.MeshStandardMaterial({
+      color: 0xecf1f6,
+      roughness: 0.24,
+      metalness: 0.74,
+      envMapIntensity: 1.38,
+    })
   );
   const bridgeConcreteMat = track(
     new THREE.MeshStandardMaterial({ color: 0x8a9199, roughness: 0.86, metalness: 0.06 })
@@ -1789,11 +1837,12 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vParkWorldPos);`
   );
   const cableMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xe2ebf4,
+      color: 0xf0f5fa,
       emissive: new THREE.Color(0x90c8ff),
       emissiveIntensity: 0,
-      roughness: 0.3,
-      metalness: 0.65,
+      roughness: 0.18,
+      metalness: 0.85,
+      envMapIntensity: 1.56,
     })
   );
 
@@ -1868,6 +1917,15 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vParkWorldPos);`
       bg.add(pier);
     }
 
+    if (!isSoftwareGl) {
+      bg.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+        }
+      });
+      enableCsmCascadeLayers(bg, { mid: true, far: true });
+    }
     inlandBridgeRefs.push({ group: bg, x: bLoc.cx, z: bLoc.cz });
     root.add(bg);
   }
@@ -1896,6 +1954,8 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vParkWorldPos);`
     cacheTag: string,
     parallaxCfg?: WallParallaxConfig
   ) => {
+    const normScaleVal = cacheTag === 'glass' ? 0.85 : 1.08;
+    const weatherStrength = cacheTag === 'glass' ? 0.035 : cacheTag === 'condo' ? 0.075 : 0.11;
     const mat = track(
       new THREE.MeshStandardMaterial({
         color: 0xffffff,
@@ -1906,10 +1966,17 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vParkWorldPos);`
         roughnessMap: set.roughnessMap,
         roughness: baseRoughness,
         metalness,
-        bumpMap: set.bumpMap,
-        bumpScale: 0.165,
+        normalMap: set.normalMap,
+        normalScale: new THREE.Vector2(normScaleVal, normScaleVal),
         vertexColors: true,
-        envMapIntensity: metalness > 0.2 ? 1.18 : 0.48,
+        envMapIntensity:
+          cacheTag === 'glass'
+            ? 1.58
+            : cacheTag === 'condo'
+            ? 0.92
+            : metalness > 0.09
+            ? 0.66
+            : 0.48,
       })
     );
     mat.onBeforeCompile = (shader) => {
@@ -1964,7 +2031,7 @@ if (glassPaneMask > 0.02) {
     mallOrPodium
   );
   // Photographic HDR gain (unclipped so ceiling troffers, floors, side walls & dark rooms read sharply!)
-  float duskGain = 0.22 + uWallNightStrength * 0.96;
+  float duskGain = 0.22 + uWallNightStrength * 1.18;
   diffuseColor.rgb *= mix(1.0, 0.26, glassPaneMask * smoothstep(0.12, 0.72, uWallNightStrength));
   totalEmissiveRadiance = mix(totalEmissiveRadiance * 0.35, roomRad * duskGain, glassPaneMask);
 }`
@@ -1986,7 +2053,19 @@ ${parallaxPars}`
           '#include <color_fragment>',
           `#include <color_fragment>
 float groundContactAO = mix(0.54, 1.0, smoothstep(${aoStartUv.toFixed(4)}, ${aoEndUv.toFixed(4)}, vWallFootUvY));
-diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb * groundContactAO, vWallWorldPos);`
+float tropWeatherPatch = cshNoise(vWallWorldPos.xz * 0.22 + vec2(vWallWorldPos.y * 0.34, -3.7));
+float rainSplashFoot = (1.0 - smoothstep(0.0, ${(aoEndUv * 1.65 + 0.04).toFixed(4)}, vWallFootUvY)) * (0.6 + 0.4 * tropWeatherPatch);
+vec3 weatheredTint = mix(vec3(1.0), vec3(0.90, 0.91, 0.86), rainSplashFoot * ${(weatherStrength * 2.1).toFixed(3)});
+weatheredTint *= 1.0 + (tropWeatherPatch - 0.5) * ${weatherStrength.toFixed(3)};
+diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb * groundContactAO * weatheredTint, vWallWorldPos);`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+if (roughnessFactor > 0.16) {
+  float microW = cshNoise(vWallWorldPos.xz * 0.45 + vec2(vWallWorldPos.y * 0.65, 2.1)) - 0.5;
+  roughnessFactor = clamp(roughnessFactor + microW * ${(weatherStrength * 0.75).toFixed(3)}, 0.04, 1.0);
+}`
         )
         .replace(
           '#include <emissivemap_fragment>',
@@ -1994,11 +2073,11 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb * groundContactAO, vW
 ${parallaxFrag}`
         );
     };
-    mat.customProgramCacheKey = () => `davao-wall-ao-cloud-parallax-${cacheTag}-v4`;
+    mat.customProgramCacheKey = () => `davao-wall-ao-cloud-parallax-${cacheTag}-v5`;
     return mat;
   };
 
-  const glassWallMat = createWallMaterial(atlas.glassTower, 0.42, 0.48, 0.0, 0.072, 'glass', {
+  const glassWallMat = createWallMaterial(atlas.glassTower, 0.58, 0.6, 0.0, 0.072, 'glass', {
     colsU: 5.0,
     storiesV: 10.0,
     sillFrac: 0.04,
@@ -2080,12 +2159,12 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
       color: 0xffffff,
       map: atlas.corrugatedRoofMap,
       roughnessMap: atlas.corrugatedRoofRoughnessMap,
-      bumpMap: atlas.corrugatedRoofBumpMap,
-      bumpScale: 0.13,
+      normalMap: atlas.corrugatedRoofNormalMap,
+      normalScale: new THREE.Vector2(1.12, 1.12),
       vertexColors: true,
-      roughness: 0.74,
-      metalness: 0.22,
-      envMapIntensity: 0.52,
+      roughness: 0.76,
+      metalness: 0.34,
+      envMapIntensity: 0.84,
       side: THREE.DoubleSide,
     })
   );
@@ -2096,12 +2175,12 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
       color: 0xffffff,
       map: atlas.clayTileRoofMap,
       roughnessMap: atlas.clayTileRoofRoughnessMap,
-      bumpMap: atlas.clayTileRoofBumpMap,
-      bumpScale: 0.14,
+      normalMap: atlas.clayTileRoofNormalMap,
+      normalScale: new THREE.Vector2(1.15, 1.15),
       vertexColors: true,
-      roughness: 0.72,
+      roughness: 0.78,
       metalness: 0.06,
-      envMapIntensity: 0.36,
+      envMapIntensity: 0.44,
       side: THREE.DoubleSide,
     })
   );
@@ -2111,12 +2190,13 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: atlas.rooftopMap,
-      bumpMap: atlas.rooftopBumpMap,
-      bumpScale: 0.125,
+      roughnessMap: atlas.rooftopRoughnessMap,
+      normalMap: atlas.rooftopNormalMap,
+      normalScale: new THREE.Vector2(0.86, 0.86),
       vertexColors: true,
-      roughness: 0.84,
-      metalness: 0.07,
-      envMapIntensity: 0.34,
+      roughness: 0.9,
+      metalness: 0.08,
+      envMapIntensity: 0.42,
     })
   );
   injectCloudShadowOnMaterial(roofDeckMat, 'deck');
@@ -2125,11 +2205,13 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
+      normalMap: atlas.terrainDetailNormalMap,
+      normalScale: new THREE.Vector2(0.16, 0.16),
       emissive: new THREE.Color(0x10b4c8),
-      emissiveIntensity: 0.36,
-      roughness: 0.09,
-      metalness: 0.18,
-      envMapIntensity: 1.05,
+      emissiveIntensity: 0.16,
+      roughness: 0.045,
+      metalness: 0.28,
+      envMapIntensity: 1.68,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -2139,15 +2221,22 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: atlas.rooftopMap,
+      roughnessMap: atlas.rooftopRoughnessMap,
+      normalMap: atlas.rooftopNormalMap,
+      normalScale: new THREE.Vector2(0.65, 0.65),
       vertexColors: true,
-      roughness: 0.82,
+      roughness: 0.86,
       metalness: 0.04,
+      envMapIntensity: 0.38,
     })
   );
   const groyneStoneMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: atlas.rooftopMap,
+      roughnessMap: atlas.rooftopRoughnessMap,
+      normalMap: atlas.rooftopNormalMap,
+      normalScale: new THREE.Vector2(0.95, 0.95),
       vertexColors: true,
       roughness: 0.94,
       metalness: 0.03,
@@ -2179,23 +2268,29 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
       m.geometry.dispose();
     }
     for (const sec of sectors) {
-      const pairs: Array<[THREE.BufferGeometry, THREE.Material, number]> = [
-        [sec.wallsByClass.glass, glassWallMat, 3600],
-        [sec.wallsByClass.condo, condoWallMat, 3600],
-        [sec.wallsByClass.campus, campusWallMat, 2800],
-        [sec.wallsByClass.commercial, commWallMat, 2600],
-        [sec.wallsByClass.solid, solidWallMat, 2600],
-        [sec.wallsByClass.residential, resWallMat, 1950],
-        [sec.pitchedRoofsGeo, corrugatedRoofMat, 1950],
-        [sec.clayTileRoofsGeo, clayTileRoofMat, 1950],
-        [sec.flatRoofsGeo, roofDeckMat, 2600],
+      const pairs: Array<
+        [THREE.BufferGeometry, THREE.Material, number, boolean, boolean]
+      > = [
+        [sec.wallsByClass.glass, glassWallMat, 3600, true, true],
+        [sec.wallsByClass.condo, condoWallMat, 3600, true, true],
+        [sec.wallsByClass.campus, campusWallMat, 2800, true, true],
+        [sec.wallsByClass.commercial, commWallMat, 2600, true, true],
+        [sec.wallsByClass.solid, solidWallMat, 2600, true, false],
+        [sec.wallsByClass.residential, resWallMat, 1950, false, false],
+        [sec.pitchedRoofsGeo, corrugatedRoofMat, 1950, false, false],
+        [sec.clayTileRoofsGeo, clayTileRoofMat, 1950, false, false],
+        [sec.flatRoofsGeo, roofDeckMat, 2600, true, false],
       ];
-      for (const [geo, mat, maxCullDist] of pairs) {
+      for (const [geo, mat, maxCullDist, castMid, castFar] of pairs) {
         if (geo.attributes.position && geo.attributes.position.count > 0) {
           if (!geo.boundingSphere) geo.computeBoundingSphere();
           const m = new THREE.Mesh(geo, mat);
           m.castShadow = !isSoftwareGl;
           m.receiveShadow = !isSoftwareGl;
+          if (!isSoftwareGl) {
+            if (castMid) m.layers.enable(CSM_MID_CASCADE_SHADOW_LAYER);
+            if (castFar) m.layers.enable(CSM_FAR_CASCADE_SHADOW_LAYER);
+          }
           m.userData.maxCullDist = maxCullDist;
           buildingsGroup.add(m);
         } else {
@@ -2278,10 +2373,13 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
   const fountainWaterMat = track(
     new THREE.MeshStandardMaterial({
       color: 0x269bb8,
+      normalMap: atlas.terrainDetailNormalMap,
+      normalScale: new THREE.Vector2(0.22, 0.22),
       emissive: new THREE.Color(0x1b6d8a),
       emissiveIntensity: 0,
-      roughness: 0.12,
-      metalness: 0.2,
+      roughness: 0.05,
+      metalness: 0.26,
+      envMapIntensity: 1.55,
     })
   );
 
@@ -2347,10 +2445,16 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     initialExaggeration,
     isSoftwareGl
   );
+  if (!isSoftwareGl) {
+    enableCsmCascadeLayers(dvoAirport.group, { mid: true, far: true });
+  }
   root.add(dvoAirport.group);
 
   // 5C-2. Ramon Magsaysay Park, Durian & Tropical Fruit Market, Kadayawan 11-Tribe Village & Chinatown Unity Arch
   const magsaysayPark = createMagsaysayParkComplex(initialExaggeration, isSoftwareGl);
+  if (!isSoftwareGl) {
+    enableCsmCascadeLayers(magsaysayPark.group, { mid: true, far: false });
+  }
   root.add(magsaysayPark.group);
 
   // 5C-3. Circular Times Beach & Roxas Rotundas, Davao Coastal Road Esplanade & Bogsers Seafood Strip
@@ -2358,6 +2462,9 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     initialExaggeration,
     isSoftwareGl
   );
+  if (!isSoftwareGl) {
+    enableCsmCascadeLayers(timesBeachEsplanade.group, { mid: true, far: false });
+  }
   root.add(timesBeachEsplanade.group);
 
   // 5D. MALAGOS GARDEN RESORT (Butterfly Sanctuary Geodesic Dome, Chocolate Museum & Botanical Plaza)
@@ -3563,6 +3670,18 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     );
   };
   placeHeroLandmarks(initialExaggeration);
+  if (!isSoftwareGl) {
+    heroGroup.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        const mat = Array.isArray(child.material) ? child.material[0] : child.material;
+        if (mat && (!mat.transparent || mat.opacity >= 0.65) && mat.depthWrite !== false) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+        }
+      }
+    });
+    enableCsmCascadeLayers(heroGroup, { mid: true, far: true });
+  }
   root.add(heroGroup);
 
   // =========================================================================
@@ -3627,6 +3746,10 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     initialExaggeration,
     streetLampPositions: roadBuild.streetLampPositions,
   });
+  if (!isSoftwareGl) {
+    enableCsmCascadeLayers(heroWaterfronts.group, { mid: true, far: true });
+    enableCsmCascadeLayers(heroWaterfronts.marineGroup, { mid: true, far: false });
+  }
   root.add(
     heroWaterfronts.group,
     heroWaterfronts.marineGroup,
@@ -3989,10 +4112,14 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
       occW: OCC_W,
       occH: OCC_H,
     },
+    atlas,
     envUniforms: envShaderUniforms,
     initialExaggeration,
     isSoftwareGl,
   });
+  if (!isSoftwareGl) {
+    enableCsmCascadeLayers(naturalLandscapes.group, { mid: true, far: false });
+  }
   root.add(naturalLandscapes.group);
 
   const treesBySpecies: Record<FloraSpecies, TreePlacement[]> = {
@@ -4577,7 +4704,7 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     const list = filteredShrubsBySector[s];
     if (list.length === 0) continue;
     const mesh = new THREE.InstancedMesh(shrubGeo, shrubMat, list.length);
-    mesh.castShadow = !isSoftwareGl;
+    mesh.castShadow = false;
     mesh.receiveShadow = !isSoftwareGl;
     root.add(mesh);
     shrubBatches.push({ mesh, list });
@@ -4679,9 +4806,15 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
       const crowns = new THREE.InstancedMesh(cGeo, foliageMat, list.length);
       const shadows = new THREE.InstancedMesh(treeShadowGeo, treeShadowMat, list.length);
       trunks.castShadow = !isSoftwareGl;
+      trunks.receiveShadow = !isSoftwareGl;
       crowns.castShadow = !isSoftwareGl;
       crowns.receiveShadow = !isSoftwareGl;
+      if (!isSoftwareGl) {
+        trunks.layers.enable(CSM_MID_CASCADE_SHADOW_LAYER);
+        crowns.layers.enable(CSM_MID_CASCADE_SHADOW_LAYER);
+      }
       shadows.renderOrder = 1;
+      shadows.userData.skipGTAO = true;
       root.add(shadows, trunks, crowns);
       floraBatches.push({ trunks, crowns, shadows, shadowRadius, list });
     }
@@ -4771,6 +4904,7 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
   // 8. DYNAMIC 3D ITINERARY MARKER BEACONS & ELEVATED FLIGHT CORRIDOR ARC
   // =========================================================================
   const itineraryGroup = new THREE.Group();
+  itineraryGroup.userData.skipGTAO = true;
   root.add(itineraryGroup);
   const markerHitTargets: THREE.Object3D[] = [];
   let itineraryDisposables: Array<{ dispose: () => void }> = [];
@@ -5134,6 +5268,8 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     treeShadowMat.opacity = 0.22 + 0.62 * (1 - cfg.nightLightStrength);
     wetRoadUniforms.uWetSkyHorizon.value.set(cfg.skyHorizon);
     wetRoadUniforms.uWetSkyZenith.value.set(cfg.skyZenith);
+    wetRoadUniforms.uWetSunDir.value.set(...cfg.sunDir).normalize();
+    wetRoadUniforms.uWetSunColor.value.set(cfg.sunColor);
   };
 
   const updateWeatherSurface = (state: WeatherModulatedState) => {
@@ -5142,10 +5278,12 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     wetRoadUniforms.uWetLampStrength.value = state.wetLampReflectionStrength;
     wetRoadUniforms.uWetSkyHorizon.value.set(state.lighting.skyHorizon);
     wetRoadUniforms.uWetSkyZenith.value.set(state.lighting.skyZenith);
+    wetRoadUniforms.uWetSunDir.value.set(...state.lighting.sunDir).normalize();
+    wetRoadUniforms.uWetSunColor.value.set(state.lighting.sunColor);
     for (const entry of wetRoadMaterials) {
-      entry.mat.roughness = THREE.MathUtils.lerp(entry.dryRoughness, 0.14, w);
-      entry.mat.metalness = THREE.MathUtils.lerp(entry.dryMetalness, 0.18, w);
-      entry.mat.envMapIntensity = THREE.MathUtils.lerp(0.42, 1.32, w);
+      entry.mat.roughness = THREE.MathUtils.lerp(entry.dryRoughness, 0.11, w);
+      entry.mat.metalness = THREE.MathUtils.lerp(entry.dryMetalness, 0.24, w);
+      entry.mat.envMapIntensity = THREE.MathUtils.lerp(0.5, 1.64, w);
     }
   };
 
@@ -5157,7 +5295,7 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     for (const mat of emissiveWallMaterials) {
       mat.emissiveIntensity = windowGlow;
     }
-    poolWaterMat.emissiveIntensity = 0.36 + nightStrength * 1.15;
+    poolWaterMat.emissiveIntensity = 0.16 + nightStrength * 1.15;
     streetBulbMat.emissiveIntensity = nightStrength * 5.2;
     coastalMat.emissiveIntensity = nightStrength * 1.75;
     arterialRoadMat.emissiveIntensity = nightStrength * 1.5;
@@ -5174,7 +5312,7 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vCloudWorldPos);`
     fountainWaterMat.emissiveIntensity = nightStrength * 1.5;
 
     const blink = 0.55 + 0.45 * Math.sin(elapsedSeconds * 3.2);
-    runwayBeaconMat.emissiveIntensity = nightStrength * 4.0 * blink;
+    runwayBeaconMat.emissiveIntensity = (0.35 + nightStrength * 4.4) * blink;
   };
 
   const updateDynamicElements = (

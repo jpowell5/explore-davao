@@ -12,6 +12,10 @@ import {
 } from './hydrologyAndCoast';
 import { GLSL_INTERIOR_PARALLAX_PARS } from './atmosphericRealism';
 import { isFootprintEncroachingRoad } from './timesBeachEsplanade';
+import {
+  TEXTURE_ATLAS_DETAIL_SIZE,
+  computeSobelTangentNormalRGBA,
+} from './textures';
 
 export interface StreetLampPlacement {
   x: number;
@@ -204,6 +208,8 @@ function createStripedUmbrellaTexture(maxAnisotropy: number): THREE.Texture {
 function createHeroCurtainGlassSet(maxAnisotropy: number): {
   map: THREE.Texture;
   emissiveMap: THREE.Texture;
+  roughnessMap: THREE.Texture;
+  normalMap: THREE.Texture;
 } {
   if (typeof document === 'undefined') {
     const map = new THREE.DataTexture(new Uint8Array([90, 140, 180, 255]), 1, 1);
@@ -216,60 +222,130 @@ function createHeroCurtainGlassSet(maxAnisotropy: number): {
     );
     emissiveMap.colorSpace = THREE.SRGBColorSpace;
     emissiveMap.needsUpdate = true;
-    return { map, emissiveMap };
+    const roughnessMap = new THREE.DataTexture(
+      new Uint8Array([24, 24, 24, 255]),
+      1,
+      1
+    );
+    roughnessMap.colorSpace = THREE.NoColorSpace;
+    roughnessMap.needsUpdate = true;
+    const normalMap = new THREE.DataTexture(
+      new Uint8Array([128, 128, 255, 255]),
+      1,
+      1
+    );
+    normalMap.colorSpace = THREE.NoColorSpace;
+    normalMap.needsUpdate = true;
+    return { map, emissiveMap, roughnessMap, normalMap };
   }
+  const sz = TEXTURE_ATLAS_DETAIL_SIZE;
   const ac = document.createElement('canvas');
   const ec = document.createElement('canvas');
-  ac.width = ec.width = 256;
-  ac.height = ec.height = 256;
+  const rc = document.createElement('canvas');
+  const hc = document.createElement('canvas');
+  ac.width = ec.width = rc.width = hc.width = sz;
+  ac.height = ec.height = rc.height = hc.height = sz;
   const aCtx = ac.getContext('2d')!;
   const eCtx = ec.getContext('2d')!;
+  const rCtx = rc.getContext('2d')!;
+  const hCtx = hc.getContext('2d')!;
   const rand = makeSeededRand(8821);
 
   aCtx.fillStyle = '#2d4c68';
-  aCtx.fillRect(0, 0, 256, 256);
+  aCtx.fillRect(0, 0, sz, sz);
   eCtx.fillStyle = '#000000';
-  eCtx.fillRect(0, 0, 256, 256);
+  eCtx.fillRect(0, 0, sz, sz);
+  // Satin anodized aluminum mullion frame baseline roughness & raised relief
+  rCtx.fillStyle = '#6c6c6c';
+  rCtx.fillRect(0, 0, sz, sz);
+  hCtx.fillStyle = '#e4e4e4';
+  hCtx.fillRect(0, 0, sz, sz);
 
   const rows = 8;
   const cols = 8;
-  const rh = 256 / rows;
-  const cw = 256 / cols;
+  const rh = sz / rows;
+  const cw = sz / cols;
+  const slabH = Math.round(sz * 0.016);
+  const mullPad = Math.round(sz * 0.008);
   for (let r = 0; r < rows; r++) {
     const y = r * rh;
-    // Champagne/silver floor slab mullion
+    // Champagne/silver floor slab mullion & spandrel cap
     aCtx.fillStyle = '#dce3ea';
-    aCtx.fillRect(0, y, 256, 4);
+    aCtx.fillRect(0, y, sz, slabH);
+    rCtx.fillStyle = '#5c5c5c';
+    rCtx.fillRect(0, y, sz, slabH);
+    hCtx.fillStyle = '#ffffff';
+    hCtx.fillRect(0, y, sz, slabH);
     for (let c = 0; c < cols; c++) {
       const x = c * cw;
-      const g = aCtx.createLinearGradient(x, y + 4, x, y + rh);
+      const g = aCtx.createLinearGradient(x, y + slabH, x, y + rh);
       g.addColorStop(0, '#88bddf');
       g.addColorStop(0.6, '#487ca3');
       g.addColorStop(1, '#2b4f6e');
       aCtx.fillStyle = g;
-      aCtx.fillRect(x + 2, y + 4, cw - 4, rh - 5);
+      aCtx.fillRect(x + mullPad, y + slabH, cw - mullPad * 2, rh - slabH - 4);
+
+      // Mirror-smooth double-glazed curtain-wall pane (low roughness, recessed inside mullion)
+      const paneRough = 14 + Math.floor(rand() * 8);
+      rCtx.fillStyle = `rgb(${paneRough},${paneRough},${paneRough})`;
+      rCtx.fillRect(x + mullPad, y + slabH, cw - mullPad * 2, rh - slabH - 4);
+      hCtx.fillStyle = '#404040';
+      hCtx.fillRect(x + mullPad, y + slabH, cw - mullPad * 2, rh - slabH - 4);
 
       if (rand() < (r === rows - 1 ? 0.92 : 0.64)) {
         eCtx.fillStyle =
           rand() < 0.72 ? '#ffd996' : rand() < 0.9 ? '#ffefc8' : '#d8eeff';
-        eCtx.fillRect(x + 3, y + 6, cw - 6, rh - 9);
+        eCtx.fillRect(
+          x + mullPad + 4,
+          y + slabH + 8,
+          cw - (mullPad + 4) * 2,
+          rh - slabH - 20
+        );
       }
     }
   }
 
+  const hImg = hCtx.getImageData(0, 0, sz, sz);
+  const hData = hImg.data;
+  const heightField = new Uint8Array(sz * sz);
+  for (let i = 0; i < sz * sz; i++) {
+    heightField[i] = hData[i << 2];
+  }
+  const normalRgba = computeSobelTangentNormalRGBA(heightField, sz, sz, 2.5);
+  const nc = document.createElement('canvas');
+  nc.width = sz;
+  nc.height = sz;
+  const nCtx = nc.getContext('2d')!;
+  const nImg = nCtx.createImageData(sz, sz);
+  nImg.data.set(normalRgba);
+  nCtx.putImageData(nImg, 0, 0);
+
+  const aniso = Math.min(8, Math.max(1, maxAnisotropy));
   const map = new THREE.CanvasTexture(ac);
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  map.anisotropy = aniso;
   map.colorSpace = THREE.SRGBColorSpace;
   map.needsUpdate = true;
 
   const emissiveMap = new THREE.CanvasTexture(ec);
   emissiveMap.wrapS = emissiveMap.wrapT = THREE.RepeatWrapping;
-  emissiveMap.anisotropy = Math.min(8, Math.max(1, maxAnisotropy));
+  emissiveMap.anisotropy = aniso;
   emissiveMap.colorSpace = THREE.SRGBColorSpace;
   emissiveMap.needsUpdate = true;
 
-  return { map, emissiveMap };
+  const roughnessMap = new THREE.CanvasTexture(rc);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = aniso;
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.needsUpdate = true;
+
+  const normalMap = new THREE.CanvasTexture(nc);
+  normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.anisotropy = aniso;
+  normalMap.colorSpace = THREE.NoColorSpace;
+  normalMap.needsUpdate = true;
+
+  return { map, emissiveMap, roughnessMap, normalMap };
 }
 
 /**
@@ -442,15 +518,21 @@ export function createHeroWaterfrontsAndLandmarks(
   const heroGlassTex = createHeroCurtainGlassSet(maxAnisotropy);
   track(heroGlassTex.map);
   track(heroGlassTex.emissiveMap);
+  track(heroGlassTex.roughnessMap);
+  track(heroGlassTex.normalMap);
   const heroCurtainGlassMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: heroGlassTex.map,
       emissive: new THREE.Color(0xffdfa8),
       emissiveMap: heroGlassTex.emissiveMap,
-      emissiveIntensity: 0.08,
-      roughness: 0.2,
-      metalness: 0.58,
+      emissiveIntensity: 0.06,
+      roughnessMap: heroGlassTex.roughnessMap,
+      roughness: 0.62,
+      metalness: 0.62,
+      normalMap: heroGlassTex.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      envMapIntensity: 1.58,
     })
   );
   heroCurtainGlassMat.onBeforeCompile = (shader) => {
@@ -502,7 +584,7 @@ if (abs(vHeroWorldNormal.y) < 0.55) {
     curvedFlag
   );
   diffuseColor.rgb *= mix(1.0, 0.28, mullionMask * smoothstep(0.12, 0.72, uHeroNightStrength));
-  totalEmissiveRadiance = mix(totalEmissiveRadiance * 0.14, heroParallax * (0.28 + uHeroNightStrength * 1.12), mullionMask);
+  totalEmissiveRadiance = mix(totalEmissiveRadiance * 0.14, heroParallax * (0.28 + uHeroNightStrength * 1.28), mullionMask);
 }`
       );
   };
@@ -637,9 +719,10 @@ if (abs(vRetailWorldNormal.y) < 0.55) {
     new THREE.MeshStandardMaterial({
       color: 0x0ea5e9,
       emissive: new THREE.Color(0x0284c7),
-      emissiveIntensity: 0.22,
-      roughness: 0.12,
-      metalness: 0.16,
+      emissiveIntensity: 0.14,
+      roughness: 0.045,
+      metalness: 0.28,
+      envMapIntensity: 1.68,
     })
   );
   const tropicalFoliageMat = track(
@@ -4107,6 +4190,11 @@ if (abs(vRetailWorldNormal.y) < 0.55) {
   };
   placeStreetLampLightPools(streetLampPositions);
 
+  warmPoolsInst.userData.skipGTAO = true;
+  harborPoolsInst.userData.skipGTAO = true;
+  streetLampPoolsInst.userData.skipGTAO = true;
+  waterShimmerInst.userData.skipGTAO = true;
+
   // Shadow flags on hero meshes (skipped cleanly on software WebGL)
   if (!isSoftwareGl) {
     for (const rootGrp of [group, marineGroup]) {
@@ -4167,18 +4255,18 @@ if (abs(vRetailWorldNormal.y) < 0.55) {
     mallCyanFasciaMat.emissiveIntensity = 0.18 + nightStrength * 2.9;
     harborFloodHeadMat.emissiveIntensity = 0.1 + nightStrength * 4.4;
     fountainJetMat.emissiveIntensity = 0.24 + nightStrength * 2.1;
-    resortPoolWaterMat.emissiveIntensity = 0.18 + nightStrength * 1.45;
+    resortPoolWaterMat.emissiveIntensity = 0.14 + nightStrength * 1.45;
     const festoonShimmer = 0.94 + 0.06 * Math.sin(elapsedSeconds * 2.1);
     roxasFestoonBulbMat.emissiveIntensity =
-      (0.35 + nightStrength * 4.25) * festoonShimmer;
-    roxasVendorGlowMat.emissiveIntensity = 0.28 + nightStrength * 3.35;
-    chinatownRedLanternMat.emissiveIntensity = 0.3 + nightStrength * 3.45;
+      (0.35 + nightStrength * 4.6) * festoonShimmer;
+    roxasVendorGlowMat.emissiveIntensity = 0.28 + nightStrength * 3.55;
+    chinatownRedLanternMat.emissiveIntensity = 0.3 + nightStrength * 3.75;
 
     const beaconPulse = 0.58 + 0.42 * Math.sin(elapsedSeconds * 2.7);
     portRedBeaconMat.emissiveIntensity =
-      0.3 + nightStrength * 3.8 * beaconPulse;
+      0.34 + nightStrength * 4.2 * beaconPulse;
     starboardGreenBeaconMat.emissiveIntensity =
-      0.3 + nightStrength * 3.8 * (1.16 - beaconPulse * 0.5);
+      0.34 + nightStrength * 4.2 * (1.16 - beaconPulse * 0.5);
 
     const waveShimmer = 0.86 + 0.14 * Math.sin(elapsedSeconds * 3.4);
     streetLampPoolMat.opacity = nightStrength * 0.48;

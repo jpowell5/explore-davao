@@ -1681,6 +1681,139 @@ export function computeBuildingDeconfliction(
   return entries;
 }
 
+export interface BuildingWeatheringOptions {
+  cx: number;
+  cz: number;
+  buildingIndex: number;
+  wallClass: BuildingWallClass;
+  hasExplicitWallTint: boolean;
+  hasExplicitRoofTint: boolean;
+  coastSignedDist?: number;
+}
+
+function clampColorChannel(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function hashFract(v: number): number {
+  return v - Math.floor(v);
+}
+
+/**
+ * Deterministic per-building color-temperature & tropical monsoon/UV weathering modulator:
+ * - Varies curtain-wall towers subtly between cool sapphire-slate, neutral silver, and warm champagne low-E tints;
+ * - Shifts concrete, stucco, and residential facades across warm limestone/ochre vs cool alabaster color temperatures;
+ * - Applies UV sun-chalking, coastal salt-air mellowing, roof oxidation patina, and damp monsoon plinth darkening
+ *   while strictly preserving explicit landmark color overrides (`b.t` / `b.rt`).
+ */
+const _weatherRandOut = { rA: 0, rB: 0, rC: 0 };
+
+export function applyBuildingColorTempAndWeathering(
+  wallCol: THREE.Color,
+  roofCol: THREE.Color,
+  plinthCol: THREE.Color,
+  opts: BuildingWeatheringOptions
+): { rA: number; rB: number; rC: number } {
+  const {
+    cx,
+    cz,
+    buildingIndex: bi,
+    wallClass,
+    hasExplicitWallTint,
+    hasExplicitRoofTint,
+    coastSignedDist = 50,
+  } = opts;
+
+  const rA = hashFract(Math.sin(cx * 12.9898 + cz * 78.233 + bi * 0.13) * 43758.5453);
+  const rB = hashFract(Math.sin(cx * 39.346 + cz * 11.135 + bi * 0.37) * 24634.6345);
+  const rC = hashFract(Math.sin(cx * 7.123 - cz * 53.719 + bi * 0.71) * 18473.9123);
+  // Color temperature in [-1..+1]: -1 = cool coastal slate/alabaster, +1 = warm travertine/champagne
+  const rTemp =
+    hashFract(Math.sin(cx * 23.417 - cz * 19.873 + bi * 0.53) * 31947.2719) * 2 - 1;
+  // Tropical weathering age in [0..1], slightly accentuated along humid salt-spray shorelines
+  const coastalSalt =
+    coastSignedDist < 24 ? Math.max(0, Math.min(1, (24 - coastSignedDist) / 24)) : 0;
+  const rWeather = Math.min(
+    1,
+    hashFract(Math.sin(cx * 5.871 + cz * 41.629 + bi * 0.89) * 15731.8431) * 0.82 +
+      coastalSalt * 0.18
+  );
+
+  if (!hasExplicitWallTint) {
+    if (wallClass === 'glass') {
+      // Subtle low-E curtain glass architectural tint temperature (cool sapphire vs warm bronze-champagne)
+      const gTemp = rTemp * 0.044;
+      wallCol.setRGB(
+        clampColorChannel(wallCol.r * (1 + gTemp)),
+        clampColorChannel(wallCol.g * (1 + gTemp * 0.25 + (rC - 0.5) * 0.022)),
+        clampColorChannel(wallCol.b * (1 - gTemp * 0.95))
+      );
+    } else {
+      wallCol.offsetHSL(
+        (rA - 0.5) * 0.028,
+        (rB - 0.5) * 0.085 - rWeather * 0.035,
+        (rC - 0.5) * 0.088
+      );
+      const tempAmp = wallClass === 'condo' ? 0.046 : 0.062;
+      const tShift = rTemp * tempAmp;
+      const sunFade = rWeather * (wallClass === 'condo' ? 0.045 : 0.075);
+      // Warm/cool Kelvin shift + tropical UV sun-wash & mineral patina mellowing
+      const luma = wallCol.r * 0.299 + wallCol.g * 0.587 + wallCol.b * 0.114;
+      const patinaR = luma * 0.96 + 0.022;
+      const patinaG = luma * 0.95 + 0.018;
+      const patinaB = luma * 0.9 + 0.01;
+      wallCol.setRGB(
+        clampColorChannel(
+          wallCol.r * (1 + tShift) * (1 - sunFade) + patinaR * sunFade
+        ),
+        clampColorChannel(
+          wallCol.g * (1 + tShift * 0.22) * (1 - sunFade) + patinaG * sunFade
+        ),
+        clampColorChannel(
+          wallCol.b * (1 - tShift * 0.92) * (1 - sunFade) + patinaB * sunFade
+        )
+      );
+    }
+  }
+
+  if (!hasExplicitRoofTint) {
+    roofCol.offsetHSL(
+      (rB - 0.5) * 0.034,
+      (rC - 0.5) * 0.14 - rWeather * 0.05,
+      (rA - 0.5) * 0.115
+    );
+    const roofTemp = rTemp * 0.048;
+    const roofPatina = rWeather * 0.095;
+    // Equatorial UV chalking & warm iron-oxide / lichen roof weathering
+    const oxR = roofCol.r * 0.88 + 0.085;
+    const oxG = roofCol.g * 0.86 + 0.068;
+    const oxB = roofCol.b * 0.82 + 0.052;
+    roofCol.setRGB(
+      clampColorChannel(
+        roofCol.r * (1 + roofTemp) * (1 - roofPatina) + oxR * roofPatina
+      ),
+      clampColorChannel(
+        roofCol.g * (1 + roofTemp * 0.18) * (1 - roofPatina) + oxG * roofPatina
+      ),
+      clampColorChannel(
+        roofCol.b * (1 - roofTemp * 0.88) * (1 - roofPatina) + oxB * roofPatina
+      )
+    );
+  }
+
+  // Monsoon rain-splash & damp mineral darkening along ground plinth
+  const dampScale = 0.79 - rWeather * 0.075;
+  plinthCol.setRGB(
+    clampColorChannel(wallCol.r * dampScale * 0.98),
+    clampColorChannel(wallCol.g * dampScale * 0.99),
+    clampColorChannel(wallCol.b * dampScale * 0.94)
+  );
+  _weatherRandOut.rA = rA;
+  _weatherRandOut.rB = rB;
+  _weatherRandOut.rC = rC;
+  return _weatherRandOut;
+}
+
 export function buildRealBuildingsGeometry(
   buildings: RealBuildingFootprint[],
   exaggeration: number,
@@ -1761,8 +1894,9 @@ export function buildRealBuildingsGeometry(
       if (vy > maxVertY) maxVertY = vy;
     }
 
+    const coastSignedDist = sampleCoastalSignedDistance(obb.cx, obb.cz);
     // Skip anomalous deep-water footprints while keeping legitimate shoreline/pier structures
-    if (minVertY < -0.15 && sampleCoastalSignedDistance(obb.cx, obb.cz) < -2.6) {
+    if (minVertY < -0.15 && coastSignedDist < -2.6) {
       continue;
     }
 
@@ -1776,34 +1910,19 @@ export function buildRealBuildingsGeometry(
     roofCol.setHex(spec.roofTint);
     accentCol.setHex(spec.accentTint);
 
-    // Deterministic per-building weathered tropical sun-fade & monsoon patina variation
-    // so dense neighborhoods and subdivisions never look flat or factory-cloned
-    const seedA = Math.sin(obb.cx * 12.9898 + obb.cz * 78.233 + bi * 0.13) * 43758.5453;
-    const rA = seedA - Math.floor(seedA);
-    const seedB = Math.sin(obb.cx * 39.346 + obb.cz * 11.135 + bi * 0.37) * 24634.6345;
-    const rB = seedB - Math.floor(seedB);
-    const seedC = Math.sin(obb.cx * 7.123 - obb.cz * 53.719 + bi * 0.71) * 18473.9123;
-    const rC = seedC - Math.floor(seedC);
-
-    if (b.t === undefined && spec.wallClass !== 'glass') {
-      wallCol.offsetHSL(
-        (rA - 0.5) * 0.026,
-        (rB - 0.5) * 0.08,
-        (rC - 0.5) * 0.085
-      );
-    }
-    if (b.rt === undefined) {
-      roofCol.offsetHSL(
-        (rB - 0.5) * 0.032,
-        (rC - 0.5) * 0.14,
-        (rA - 0.5) * 0.115
-      );
-    }
-
-    plinthCol.setRGB(
-      wallCol.r * 0.78,
-      wallCol.g * 0.77,
-      wallCol.b * 0.74
+    const { rA, rB, rC } = applyBuildingColorTempAndWeathering(
+      wallCol,
+      roofCol,
+      plinthCol,
+      {
+        cx: obb.cx,
+        cz: obb.cz,
+        buildingIndex: bi,
+        wallClass: spec.wallClass,
+        hasExplicitWallTint: b.t !== undefined,
+        hasExplicitRoofTint: b.rt !== undefined,
+        coastSignedDist,
+      }
     );
 
     const wr = wallCol.r;

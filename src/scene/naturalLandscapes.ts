@@ -28,6 +28,7 @@ import {
   createPinnatePalmFrondGeometry,
   mergeBotanicalGeos,
 } from './foliageTextures';
+import type { CityTextureAtlas } from './textures';
 
 export type HighlandBiomeBand =
   | 'lowland'
@@ -1234,6 +1235,7 @@ function mergeColoredGeos(
   const pos = new Float32Array(totalVerts * 3);
   const norm = new Float32Array(totalVerts * 3);
   const cols = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
 
   let off = 0;
   for (const g of nonIndexedParts) {
@@ -1247,10 +1249,22 @@ function mergeColoredGeos(
     g.dispose();
   }
 
+  for (let v = 0; v < totalVerts; v++) {
+    const px = pos[v * 3];
+    const py = pos[v * 3 + 1];
+    const pz = pos[v * 3 + 2];
+    const nx = norm[v * 3];
+    const nz = norm[v * 3 + 2];
+    const horiz = Math.abs(nx) > Math.abs(nz) ? pz : px;
+    uvs[v * 2] = horiz * 0.44 + py * 0.06;
+    uvs[v * 2 + 1] = (py + 0.58) * 0.72;
+  }
+
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   out.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   out.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   out.computeBoundingSphere();
   return out;
 }
@@ -1601,33 +1615,33 @@ export function createCorallineLimestoneCliffGeometries(): {
   const stratum1 = new THREE.DodecahedronGeometry(0.86, 0);
   stratum1.scale(1.58, 0.26, 0.88);
   stratum1.translate(-0.12, 0.42, 0.02);
-  parts.push({ geo: stratum1, colorHex: 0xd8cfb6 });
+  parts.push({ geo: stratum1, colorHex: 0xe6dfd0 });
 
   const stratum1R = new THREE.IcosahedronGeometry(0.76, 0);
   stratum1R.scale(1.22, 0.25, 0.84);
   stratum1R.translate(0.68, 0.4, -0.04);
-  parts.push({ geo: stratum1R, colorHex: 0xcec4aa });
+  parts.push({ geo: stratum1R, colorHex: 0xdcd3be });
 
   // 4. Middle weathered buff-ivory limestone bench (+0.54u .. +0.92u)
   const stratum2 = new THREE.DodecahedronGeometry(0.82, 0);
   stratum2.rotateY(0.35);
   stratum2.scale(1.52, 0.28, 0.82);
   stratum2.translate(0.08, 0.72, -0.14);
-  parts.push({ geo: stratum2, colorHex: 0xe3dbc4 });
+  parts.push({ geo: stratum2, colorHex: 0xf1ebdd });
 
   // 5. Upper karst crag & fluted limestone brow (+0.86u .. +1.24u)
   const stratum3 = new THREE.IcosahedronGeometry(0.74, 0);
   stratum3.rotateY(-0.4);
   stratum3.scale(1.48, 0.26, 0.78);
   stratum3.translate(-0.06, 1.02, -0.26);
-  parts.push({ geo: stratum3, colorHex: 0xd4cab0 });
+  parts.push({ geo: stratum3, colorHex: 0xe3dac6 });
 
   // 6. Vertical grey-weathered karst buttress ribs
   for (const bx of [-0.78, 0.62]) {
     const rib = new THREE.DodecahedronGeometry(0.42, 0);
     rib.scale(0.68, 1.25, 0.72);
     rib.translate(bx, 0.66, -0.08);
-    parts.push({ geo: rib, colorHex: 0xb7ae96 });
+    parts.push({ geo: rib, colorHex: 0xc8bfaa });
   }
 
   // Crowning coastal pandan / limestone cliff broadleaf scrub sprays
@@ -1678,23 +1692,23 @@ export function createCoveKarstSeaStackGeometry(): THREE.BufferGeometry {
   const capMain = new THREE.DodecahedronGeometry(0.68, 0);
   capMain.scale(1.22, 0.56, 1.12);
   capMain.translate(0, 0.48, 0);
-  parts.push({ geo: capMain, colorHex: 0xdcd3bc });
+  parts.push({ geo: capMain, colorHex: 0xebe3d0 });
 
   const capLobe = new THREE.IcosahedronGeometry(0.48, 0);
   capLobe.rotateY(0.7);
   capLobe.scale(1.15, 0.52, 1.05);
   capLobe.translate(0.38, 0.42, 0.18);
-  parts.push({ geo: capLobe, colorHex: 0xcfc5ab });
+  parts.push({ geo: capLobe, colorHex: 0xdfd6c0 });
 
   // 4. Secondary satellite coral pinnacle rock beside the main stack
   const satNeck = new THREE.CylinderGeometry(0.18, 0.28, 0.52, 5);
   satNeck.translate(-0.68, -0.06, -0.26);
-  parts.push({ geo: satNeck, colorHex: 0x5c5b50 });
+  parts.push({ geo: satNeck, colorHex: 0x656458 });
 
   const satCap = new THREE.DodecahedronGeometry(0.34, 0);
   satCap.scale(1.18, 0.62, 1.08);
   satCap.translate(-0.68, 0.26, -0.26);
-  parts.push({ geo: satCap, colorHex: 0xd6ccb4 });
+  parts.push({ geo: satCap, colorHex: 0xe6decb });
 
   // 5. Lush salt-tolerant emerald crown tuft atop the mushroom stack
   const tuft1 = new THREE.IcosahedronGeometry(0.34, 0);
@@ -2044,11 +2058,12 @@ diffuseColor.rgb = applyCloudShadowTint3D(diffuseColor.rgb, vNatWorldPos);`
 
 export function createNaturalLandscapesSystem(options: {
   occ: OccupancyGridView;
+  atlas?: CityTextureAtlas;
   envUniforms: NaturalLandscapeEnvUniforms;
   initialExaggeration: number;
   isSoftwareGl: boolean;
 }): NaturalLandscapesSystem {
-  const { occ, envUniforms, initialExaggeration, isSoftwareGl } = options;
+  const { occ, atlas, envUniforms, initialExaggeration, isSoftwareGl } = options;
   const group = new THREE.Group();
   group.name = 'davao-natural-landscapes';
 
@@ -2070,6 +2085,25 @@ export function createNaturalLandscapesSystem(options: {
     })
   );
   bindCloudShadowToMaterial(vertexColoredMatteMat, envUniforms, 'vcol-matte');
+
+  const karstLimestoneMat = atlas
+    ? track(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: atlas.karstLimestoneMap,
+          normalMap: atlas.karstLimestoneNormalMap,
+          normalScale: new THREE.Vector2(1.22, 1.22),
+          roughnessMap: atlas.karstLimestoneRoughnessMap,
+          vertexColors: true,
+          roughness: 0.92,
+          metalness: 0.03,
+          envMapIntensity: 0.36,
+        })
+      )
+    : vertexColoredMatteMat;
+  if (atlas) {
+    bindCloudShadowToMaterial(karstLimestoneMat, envUniforms, 'karst-limestone-v2');
+  }
 
   const packinghouseMat = track(
     new THREE.MeshStandardMaterial({
@@ -2287,7 +2321,7 @@ export function createNaturalLandscapesSystem(options: {
     (m) => (m.z > -500 ? 0 : m.x < 1050 ? 1 : m.x < 1950 ? 2 : m.x < 2450 ? 3 : 4),
     5,
     1650,
-    false,
+    true,
     true
   );
 
@@ -2301,7 +2335,7 @@ export function createNaturalLandscapesSystem(options: {
     (b) => (b.z > -1200 ? (b.x < -700 ? 0 : 1) : b.z > -3000 ? (b.x < 1100 ? 2 : 3) : b.x < 1700 ? 4 : 5),
     6,
     1350,
-    false
+    true
   );
 
   // Sectorize highland montane pines into 4 western cordillera bands
@@ -2338,7 +2372,7 @@ export function createNaturalLandscapesSystem(options: {
 
   const limestoneCliffsInst = makeInst(
     cliffGeos.cliffGeo,
-    vertexColoredMatteMat,
+    karstLimestoneMat,
     plan.limestoneCliffs.length
   );
   const limestoneScrubInst = makeInst(
@@ -2350,7 +2384,7 @@ export function createNaturalLandscapesSystem(options: {
 
   const coveKarstStacksInst = makeInst(
     karstStackGeo,
-    vertexColoredMatteMat,
+    karstLimestoneMat,
     plan.coveKarstStacks.length
   );
 
